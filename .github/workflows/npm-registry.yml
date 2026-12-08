@@ -1,0 +1,57 @@
+# Guards against committing npm lockfiles that resolve against a private registry mirror
+# (see issue #87). Two checks:
+#   1. Static: every lockfile "resolved" URL and any .npmrc registry is the public registry.
+#   2. Live: `npm ci` succeeds from a clean cache on a runner with only the public registry.
+name: npm registry
+
+on:
+  push:
+    paths:
+      - "**/package.json"
+      - "**/package-lock.json"
+      - "**/.npmrc"
+      - ".github/scripts/check-npm-registry.sh"
+      - ".github/workflows/npm-registry.yml"
+  pull_request:
+    paths:
+      - "**/package.json"
+      - "**/package-lock.json"
+      - "**/.npmrc"
+      - ".github/scripts/check-npm-registry.sh"
+      - ".github/workflows/npm-registry.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lockfile-urls:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: .github/scripts/check-npm-registry.sh
+
+  npm-ci:
+    needs: lockfile-urls
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [workshop_app/frontend, intelligent-ai-finops]
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: npm ci (public registry, clean cache)
+        working-directory: ${{ matrix.dir }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --loglevel=http --cache "$RUNNER_TEMP/npm-cache" 2>&1 | tee "$RUNNER_TEMP/npm-ci.log"
+          echo "Hosts fetched:"
+          grep -oE 'GET [0-9]+ https://[^/]+' "$RUNNER_TEMP/npm-ci.log" | sort | uniq -c
+          if grep -E 'GET [0-9]+ https://' "$RUNNER_TEMP/npm-ci.log" | grep -vqF 'https://registry.npmjs.org/'; then
+            echo "::error::npm ci fetched from a host other than registry.npmjs.org"
+            exit 1
+          fi
