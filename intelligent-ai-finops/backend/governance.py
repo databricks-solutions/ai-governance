@@ -1,4 +1,4 @@
-"""V2: read the LIVE legacy serving-endpoint `ai_gateway` config via the SDK.
+"""V2: read the LIVE legacy per-endpoint Unity Gateway config via the SDK.
 
 The demo panels are illustrative; this returns the REAL per-endpoint `ai_gateway`
 block the platform actually enforces - usage tracking, rate limits, guardrails,

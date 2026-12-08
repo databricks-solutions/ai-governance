@@ -16,7 +16,7 @@ item below as green or red with the exact fix.
 | 3 | **Embedding endpoint** (`databricks-gte-large-en`) | Semantic cache | Present by default in most workspaces; SP needs `CAN_QUERY`. Override with `embed_endpoint`. |
 | 4 | **Serverless SQL warehouse** | Cost & savings, coding-agents, reliability, tools tabs | Any small serverless warehouse; SP needs `CAN USE`. Set `warehouse_id`. |
 | 5 | **Unity Catalog system tables** | Real cost / usage data | Grant SP `SELECT` on `system.ai_gateway` and `system.serving` (and `system.billing` for billed-$). Metastore-admin action. |
-| 6 | **Usage tracking in the legacy serving-endpoint `ai_gateway` config** | Cost / coding-agent / reliability data | Without it, `system.ai_gateway.usage` stays empty even with grants. Only traffic after enabling is captured. |
+| 6 | **Unity Gateway usage tracking** | Cost / coding-agent / reliability data | Without it, `system.ai_gateway.usage` stays empty even with grants. Only traffic after enabling is captured. |
 | 7 | **On-behalf-of-user scopes + admin consent** | Governance writes (guardrails, rate limits, usage) | Scopes `model-serving`, `sql` are declared in `databricks.yml`. The admin must consent once in-browser at first login. |
 | 8 | **Autoscaling Lakebase (Postgres + pgvector)** | Optional durable cache + semantic cache | Blank config falls back to in-process cache. Persists the cost cache + semantic cache across restarts/replicas. Set `lakebase_endpoint` / `lakebase_host` / `lakebase_db` (see section below). |
 | 9 | **UC catalog + schema of agent-tool functions** | Optional tools-compression demo | Blank falls back to a sample set. Set `tools_catalog` / `tools_schema`. |

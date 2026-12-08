@@ -45,8 +45,8 @@ Ask your Databricks team for both.
 
 ## Do I need admin access to the workspace?
 
-Yes for the setup steps (creating the governed endpoint, configuring guardrails in the AI
-Gateway UI, account-console budgets). The prerequisites list the exact entitlements; confirm
+Yes for the setup steps (creating the governed endpoint, configuring guardrails in
+the Unity Gateway UI, account-console budgets). The prerequisites list the exact entitlements; confirm
 them before the day so the room isn't blocked.
 
 ## What are the prerequisites?

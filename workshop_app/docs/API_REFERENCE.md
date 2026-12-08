@@ -116,7 +116,7 @@ Provider-native paths (not used by the app, documented for the accelerator):
 `/ai-gateway/openai/v1`, `/ai-gateway/anthropic`, `/ai-gateway/gemini`,
 `/ai-gateway/cursor/v1`, `/ai-gateway/codex/v1`.
 
-## 4. Serving endpoints and legacy `ai_gateway` config
+## 4. Serving endpoints and legacy per-endpoint Unity Gateway config
 
 | Operation | Method + path | Used by |
 |---|---|---|
@@ -124,7 +124,7 @@ Provider-native paths (not used by the app, documented for the accelerator):
 | Get serving endpoint | `GET /api/2.0/serving-endpoints/{name}` | `verify_governed_endpoint`, `rate_limits`, `endpoint_acl` |
 | Query serving endpoint | `POST /api/2.0/serving-endpoints/{name}/invocations` | `test_guardrail` |
 | Endpoint ACL | `GET /api/2.0/permissions/serving-endpoints/{endpoint_id}` | `endpoint_acl` |
-| Legacy serving-endpoint `ai_gateway` config | `GET` / `PUT /api/2.0/serving-endpoints/{name}/ai-gateway` | read-only via the SDK in `rate_limits` |
+| Legacy per-endpoint Unity Gateway config (the serving-endpoint `ai_gateway` block) | `GET` / `PUT /api/2.0/serving-endpoints/{name}/ai-gateway` | read-only via the SDK in `rate_limits` |
 
 Two things about the ACL operation that cost a debugging cycle each, both verified live:
 

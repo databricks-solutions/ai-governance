@@ -924,8 +924,8 @@ def t_create_mcp_policy() -> TestResult:
     VARIANT object with `result` (ALLOW / DENY / ASK) and `reason`. VARIANT path access
     yields VARIANT, so `event:context.tool.name` must be cast before comparing.
 
-    NOTE: service policies are in Beta and can currently only be ATTACHED from the AI
-    Gateway UI - creating the function is the automatable half, attaching it is the manual
+    NOTE: service policies are in Beta and can currently only be ATTACHED from
+    the Unity Gateway UI - creating the function is the automatable half, attaching it is the manual
     step that follows.
     """
     cfg = get_config()
@@ -1477,7 +1477,7 @@ def t_mcp_inventory() -> TestResult:
     """
     out = mcp.list_mcp_services()
     if not out["ok"]:
-        return _fail("Could not list MCP services. The MCP/Unity Gateway preview may not be "
+        return _fail("Could not list MCP services. The MCP / Unity Gateway preview may not be "
                      "enabled on this account, or the caller lacks metastore access.",
                      error=out["error"],
                      hint="GET /api/2.1/unity-catalog/mcp-services")
@@ -2119,8 +2119,8 @@ def t_agent_versions() -> TestResult:
 def t_agent_sp_attribution() -> TestResult:
     """The agent-identity gap: do custom agent endpoints carry limits, guardrails, usage tracking?
 
-    Custom agent endpoints deployed on the gateway may lack the legacy serving-endpoint `ai_gateway` controls a model
-    endpoint has - rate limits, guardrails, usage tracking - and an agent's service principal may
+    Custom agent endpoints deployed on the gateway may lack the legacy per-endpoint
+    Unity Gateway controls a model endpoint has - rate limits, guardrails, usage tracking - and an agent's service principal may
     not even be selectable in the rate-limit UI. Inspects agent-like serving endpoints (matched
     by name) and reports which controls each has configured. Never raises.
     """
@@ -2154,7 +2154,7 @@ def t_agent_sp_attribution() -> TestResult:
     }
     if not rows:
         return _todo("No agent-like serving endpoints found by name. If your agent endpoints use "
-                     "a different naming scheme, check their legacy serving-endpoint `ai_gateway` config (rate limits, "
+                     "a different naming scheme, check their Unity Gateway config (rate limits, "
                      "guardrails, usage tracking) directly.", **detail)
     gaps = [r for r in rows if not (r["usage_tracking"] and r["rate_limits"])]
     if gaps:
