@@ -1,6 +1,6 @@
 -- Keyword-blocklist guardrail - a UC SQL function you attach as a policy on a governed endpoint.
 --
--- The Control pillar's guardrail step configures PII/safety filters in the AI Gateway UI, and
+-- The Control pillar's guardrail step configures PII/safety filters in the Unity Gateway UI, and
 -- notes that "the keyword blocklist is a UC SQL function you attach as a policy." This is that
 -- function, provided as plain SQL so you can create it without the app. It DENYs any request
 -- whose message contains a blocked keyword and ALLOWs everything else. Attach it in the AI

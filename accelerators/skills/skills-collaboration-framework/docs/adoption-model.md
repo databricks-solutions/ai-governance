@@ -14,7 +14,7 @@ operating model on day one, and you never throw work away to get to the next sta
 | **Tiers live** | Tier 1 + Tier 2 (one domain) | Tier 1 + Tier 2 (multi-domain) + Tier 3 | All tiers, many domains/workspaces |
 | **Gates** | lint + secret scan + metadata validation; manual steward review | + AI review (advisory → binding human gate); CODEOWNERS / branch-policy routing | eval dial tuned per tier (advisory / human-review / auto-drop) |
 | **Review / identity** | `governance.yaml` (names + emails) | `governance.yaml` + ADO / Entra groups in branch policy | Groups are the source of truth; `governance.yaml` is the auditable record |
-| **Publish** | manual `databricks workspace import-dir` to one workspace | CI syncs on merge to every mapped workspace | Unity AI Gateway becomes the serving source of truth (CI is its supply chain) |
+| **Publish** | manual `databricks workspace import-dir` to one workspace | CI syncs on merge to every mapped workspace | Unity Gateway becomes the serving source of truth (CI is its supply chain) |
 | **Measure** | skills reused vs. rebuilt | time-to-publish, AI-review pass rate, dedupe rate | adoption telemetry (future capability), reuse + incident trend |
 | **Effort** | days - one person wearing the Council hat | a steward per active domain (existing people) | standing Council cadence, quarterly review |
 
@@ -26,7 +26,7 @@ The whole point of the ramp is that **nothing is rebuilt** when you move up a st
   identical at every stage.
 - **`governance.yaml` only grows** - you append stewards/council/security as domains come online;
   you never restructure it.
-- **The publish target moves** - manual CLI → CI sync → Unity AI Gateway. Only `sync-skills.sh`'s
+- **The publish target moves** - manual CLI → CI sync → Unity Gateway. Only `sync-skills.sh`'s
   target changes (see [`roadmap-uc-skills.md`](roadmap-uc-skills.md)).
 - **The eval dial turns up** - `EVAL_GATE_MODE` goes `advisory` → `human-review` → `auto-drop` as a
   domain matures; the default (`advisory`) preserves day-one behavior.

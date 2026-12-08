@@ -7,7 +7,7 @@ A governance **methodology** for AI skills on Databricks, with **one reference i
 CI (see [CI wiring](#ci-wiring)) - through CI gates and a human approval, and into every
 user's Genie Code session. Adopt it incrementally (crawl → walk → run; see
 [`docs/adoption-model.md`](docs/adoption-model.md)); it is an open, roadmap-aligned bridge toward
-**Unity AI Gateway** skills ([`docs/roadmap-uc-skills.md`](docs/roadmap-uc-skills.md)).
+**Unity Gateway** skills ([`docs/roadmap-uc-skills.md`](docs/roadmap-uc-skills.md)).
 
 **The core insight:** the runtime "allowlist" of skills a user can invoke is **not a separate
 system** - it is literally a folder (`/.assistant/skills/`) inside each Databricks workspace,
@@ -126,7 +126,7 @@ makes the framework **vendor-neutral** - the same scripts run under GitHub Actio
 | [`docs/adoption-model.md`](docs/adoption-model.md) | The **crawl → walk → run** additive ramp - adopt incrementally, never rebuild. |
 | [`docs/value-model.md`](docs/value-model.md) | A blank ROI **worksheet** the client fills in with their own rates/volumes. |
 | [`docs/demo-runbook.md`](docs/demo-runbook.md) | Step-by-step script for demoing the live T1→T3 flow. |
-| [`docs/roadmap-uc-skills.md`](docs/roadmap-uc-skills.md) | Three horizons → native UC Skills / Unity AI Gateway; only the publish target moves. |
+| [`docs/roadmap-uc-skills.md`](docs/roadmap-uc-skills.md) | Three horizons → native UC Skills / Unity Gateway; only the publish target moves. |
 
 ---
 
@@ -363,10 +363,10 @@ publish → operate → retire); reusability, safety (data classification + UC),
 
 Two honesty notes carried throughout: (1) a skill **documents intent** - Unity Catalog grants on
 the executing principal enforce data access at runtime; (2) this is an open, roadmap-aligned
-**bridge** to Unity AI Gateway skills (below), designed to converge with it, not replace it.
+**bridge** to Unity Gateway skills (below), designed to converge with it, not replace it.
 
 ## UC Skills roadmap
 
 See [`docs/roadmap-uc-skills.md`](docs/roadmap-uc-skills.md). The authoring + governance layer
-migrates cleanly to native UC Skills / Unity AI Gateway - only the `sync-skills.sh` publish target
+migrates cleanly to native UC Skills / Unity Gateway - only the `sync-skills.sh` publish target
 changes. Adopt it incrementally via the [adoption model](docs/adoption-model.md).

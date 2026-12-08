@@ -133,7 +133,7 @@ accelerators:
 
           Built-in LLM-judge guardrails exist (`block_unsafe_content`, `block_jailbreak`,
           `block_hallucination`, maybe `block_pii`). The docs disagree and none resolve as SQL
-          functions during Beta. Read the live list in the AI Gateway UI Policies tab rather than
+          functions during Beta. Read the live list in the Unity Gateway UI Policies tab rather than
           quoting a name from memory.
         action:
           label: Create the policy function
@@ -142,7 +142,7 @@ accelerators:
           label: Verify DENY / ALLOW logic
           test: mcp_policy_enforcement
         manual:
-          label: Attach the policy in the AI Gateway UI
+          label: Attach the policy in the Unity Gateway UI
           deep_link: mcp_service
 
       - id: acc_mcp_readonly
@@ -300,7 +300,7 @@ accelerators:
     steps:
       - id: acc_coding_route
         title: Route coding-agent traffic through the Gateway
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Route Claude Code / Cursor / ucode / Codex through the governed gateway."
         concept: |
           Claude Code, Cursor, `ucode`, and Codex call model providers directly by default. Point
@@ -330,7 +330,7 @@ accelerators:
           test: coding_agent_route_check
       - id: acc_coding_smart_routing
         title: "Enable smart routing for coding agents"
-        where: AI Gateway UI
+        where: Unity Gateway UI
         coming_soon: true
         outcome: "Let Databricks-managed smart routing pick the model per coding request - cheap for boilerplate, frontier for hard reasoning - without the developer choosing or the client changing."
         concept: |
@@ -347,7 +347,7 @@ accelerators:
           label: Enable smart routing for the coding harness (account setting); route a session through it
       - id: acc_coding_omnigent
         title: "Put Omnigent above coding agents"
-        where: AI Gateway UI
+        where: Unity Gateway UI
         coming_soon: true
         outcome: "Put Omnigent above Claude Code / Codex / Cursor as one governed routing layer, so model choice happens above the harness while attribution and controls stay on the gateway."
         concept: |
@@ -398,11 +398,11 @@ accelerators:
           test: path_coverage_check
       - id: acc_coding_rate_limit
         title: Prove the rate limit bites (HTTP 429)
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Prove a per-user rate limit throttles a coding agent with HTTP 429."
         concept: |
           A rate limit is the hard cost control: an exceeded limit returns HTTP 429 at once, unlike
-          a budget alert, which does not block. Set a low per-user limit in the AI Gateway UI, then
+          a budget alert, which does not block. Set a low per-user limit in the Unity Gateway UI, then
           send a burst and watch it throttle.
 
           Two things to expect: rate-limit changes can take up to ~1-2 hours to take effect, and the
@@ -415,7 +415,7 @@ accelerators:
           test: rate_limit_429_demo
       - id: acc_coding_model_choice
         title: Pin the approved model list
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Pin which models coding agents are allowed to call to an approved list."
         concept: |
           Left to defaults, every developer picks their own model. Pin the models the governed
@@ -441,7 +441,7 @@ accelerators:
     steps:
       - id: acc_ext_route
         title: Route a provider through the Gateway
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Route Bedrock/OpenAI/Anthropic through a governed endpoint so they inherit limits, guardrails, and logging."
         concept: |
           Register Bedrock / OpenAI / Anthropic as external models behind a governed endpoint, with
@@ -492,14 +492,14 @@ accelerators:
           test: usage_by_project
       - id: acc_ext_provider_ban
         title: Ban a provider or model family org-wide
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Ban a provider or model family org-wide in one action."
         concept: |
           A governed plane makes model-provider choice a policy, not a free-for-all. When legal,
           jurisdictional, or security rules demand it, disable a provider or a whole model family
           org-wide in one action, rather than chasing per-developer keys.
         manual:
-          label: Disable a provider/model family in the AI Gateway
+          label: Disable a provider/model family in the Unity Gateway
       - id: acc_ext_spend
         title: "Read spend by external provider"
         where: this app
@@ -583,7 +583,7 @@ accelerators:
           test: pii_safety_readiness
       - id: acc_pg_prompt_injection
         title: "Block prompt-injection & jailbreak"
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Enable prompt-injection / jailbreak protection and prove it blocks a jailbreak."
         concept: |
           Content safety is not prompt-injection defense. Enable the jailbreak / prompt-injection
@@ -593,7 +593,7 @@ accelerators:
           label: Enable jailbreak/prompt-injection guardrail; test a jailbreak prompt
       - id: acc_pg_groundedness
         title: "Flag ungrounded responses"
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Enable a groundedness guardrail and flag an ungrounded response."
         concept: |
           For RAG and assistant use cases, a confident but ungrounded answer is the risk. Enable the
@@ -614,7 +614,7 @@ accelerators:
           test: create_mcp_policy
       - id: acc_pg_per_use_case
         title: "Attach per-use-case policies"
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Attach different policies per use case or per agent, not one-size-fits-all."
         concept: |
           A single global policy is rarely right: a medical assistant and an internal code helper

@@ -204,7 +204,7 @@ export default function StepCard({
             </div>
           )}
 
-          {/* Where to run it - names the surface (this app / AI Gateway UI / Account console) so
+          {/* Where to run it - names the surface (this app / Unity Gateway UI / Account console) so
               no one runs a step in the wrong place (e.g. a query in Genie by mistake). */}
           {step.where && (
             <p className="mb-2 text-xs text-muted">

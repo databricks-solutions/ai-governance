@@ -8,7 +8,7 @@ Gap-check of the core workshop steps against three sources of truth:
   (**Cost / Usage / Access / Inventory**) and its three phases.
 - **Adoption Guide** - target state: model services, provider services, service policies,
   MCP, UC layout, telemetry, budgets, network.
-- **Migration Guide** - the 10-phase sequence from legacy Model Serving AI Gateway to Unity
+- **Migration Guide** - the 10-phase sequence from the legacy serving-endpoint `ai_gateway` config to Unity
   Gateway.
 
 All three are marked IN PROGRESS (GA launch edition, 2026-08-04).

@@ -77,7 +77,7 @@ stages:
       - job: AIReview
         displayName: AI Skill Review (Smart Gate)
         dependsOn: [LintAndScan, ValidateMeta]
-        # AI review calls the Databricks AI Gateway (read-only). Any environment SP works; use dev.
+        # AI review calls the Unity Gateway (read-only). Any environment SP works; use dev.
         variables:
           - group: databricks-cicd-dev
           - name: AI_ENDPOINT_NAME
@@ -85,7 +85,7 @@ stages:
         steps:
           - checkout: self
             fetchDepth: 0   # full history so we can diff changed skills vs the target branch
-          # ai-review.sh talks to the AI Gateway over HTTPS (curl + OAuth M2M) - no Databricks CLI needed here.
+          # ai-review.sh talks to the Unity Gateway over HTTPS (curl + OAuth M2M) - no Databricks CLI needed here.
           - script: pip install pyyaml
             displayName: Install PyYAML
           - script: |
@@ -234,7 +234,7 @@ stages:
 
       - job: EvalReport
         displayName: Report eval_score from AI review
-        # AI review calls the Databricks AI Gateway (read-only) - it needs a valid credential + the
+        # AI review calls the Unity Gateway (read-only) - it needs a valid credential + the
         # serving endpoint, independent of the sync targets. Uses the dev environment's SP; the
         # endpoint name is a non-secret inline variable.
         variables:

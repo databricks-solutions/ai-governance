@@ -181,7 +181,7 @@ function Guardrails() {
 }
 
 // ---- Inference tables: enable + UC location + logged schema -------------
-// Schema mirrors the AI Gateway inference-table columns
+// Schema mirrors the Unity Gateway inference-table columns
 // (docs.databricks.com/aws/en/ai-gateway/inference-tables#inference-table-schema).
 const INFERENCE_SCHEMA: [string, string, string][] = [
   ['request_date', 'DATE', 'Date of the request (partition column)'],

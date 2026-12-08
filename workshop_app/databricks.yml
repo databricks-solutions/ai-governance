@@ -137,7 +137,7 @@ resources:
       # the signed-in user's token to the app as `X-Forwarded-Access-Token`, and
       # `user_api_scopes` are the scopes users consent to on first open - together they let MCP
       # tool calls run AS the user, not the app service principal (server/config.py OBO helpers,
-      # server/mcp.py). `serving.serving-endpoints` covers the AI Gateway / MCP-service plane the
+      # server/mcp.py). `serving.serving-endpoints` covers the Unity Gateway / MCP-service plane the
       # OBO demo calls. These are App-resource fields (NOT under `config`). Verify after deploy:
       # `databricks apps get ai-governance-workshop -o json | jq .effective_user_api_scopes`.
       forward_user_access_token: true

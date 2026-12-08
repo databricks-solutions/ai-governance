@@ -34,7 +34,7 @@ type Persona = 'user' | 'admin';
 const _perQ = (m: ModelDef) => 800 * m.price_in_per_1m + 400 * m.price_out_per_1m;
 // Cheapest model per size category, ordered Small -> Medium -> Complex. This is the
 // spread the router actually chooses from (it picks the cheapest that clears the bar),
-// and it drives the fallback chain + the live per-endpoint AI Gateway config panel.
+// and it drives the fallback chain + the live legacy serving-endpoint `ai_gateway` config panel.
 function cheapestPerCategory(models: ModelDef[]): ModelDef[] {
   return (['small-oss', 'large-oss', 'frontier'] as Tier[])
     .map((t) => [...models.filter((m) => m.tier === t)].sort((a, b) => _perQ(a) - _perQ(b))[0])
@@ -89,7 +89,7 @@ const EB = 'font-body text-[11.5px] font-bold uppercase tracking-[.12em] text-wh
 // Bold, coloured section header (box titles), matching the Compare tab.
 const SECTION = 'font-display text-[13px] font-bold uppercase tracking-[.15em] text-[#7FB6F2]';
 
-// A 3D pressable toggle for a live AI Gateway setting on one endpoint. On = raised
+// A 3D pressable toggle for a live legacy serving-endpoint `ai_gateway` setting. On = raised
 // green; off = raised grey; both physically depress on click. Interactive only when
 // an onClick is supplied (Admin view); otherwise it's a read-only 3D status pill.
 function GwToggle({ on, label, onClick, busy = false, disabled = false, title }: { on: boolean; label: string; onClick?: () => void; busy?: boolean; disabled?: boolean; title?: string }) {
@@ -194,7 +194,7 @@ export function Pipeline() {
     if (cfg && !polSeeded) { setDowngradeAt(cfg.policy.budget.downgrade_at_pct); setOpenOnlyAt(cfg.policy.budget.open_only_at_pct); setPolSeeded(true); }
   }, [cfg, polSeeded]);
 
-  // V2: the LIVE per-endpoint AI Gateway config, read from each routable endpoint via
+  // V2: the LIVE legacy serving-endpoint `ai_gateway` config, read from each routable endpoint via
   // the SDK. WRITES run as the SIGNED-IN USER (Databricks Apps on-behalf-of-user), so
   // a human admin can alter these platform-managed system endpoints even though the
   // app's own SP cannot. Errors (e.g. you lack Manage) are surfaced inline.
@@ -605,10 +605,10 @@ export function Pipeline() {
                 </div>
               )}
 
-              {/* Manual only: live per-endpoint AI Gateway config for the 3 picks, via the SDK */}
+              {/* Manual only: live legacy serving-endpoint `ai_gateway` config for the 3 picks, via the SDK */}
               {!autoClassifier && Object.keys(gwConfig).length > 0 && (
                 <div className="rounded-xl bg-white/[0.03] p-3 ring-1 ring-white/10">
-                  <div className={`${EB} mb-2`}>Live AI Gateway config <span className="font-normal normal-case text-white/40">· read from each endpoint via the SDK</span></div>
+                  <div className={`${EB} mb-2`}>Live legacy serving-endpoint ai_gateway config <span className="font-normal normal-case text-white/40">· read from each endpoint via the SDK</span></div>
                   <div className="flex flex-col gap-1.5">
                     {selected.map((id) => {
                       const c = gwConfig[id];

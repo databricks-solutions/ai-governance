@@ -116,7 +116,7 @@ control); skills lacking a `TESTS.yaml`.
 ### 16.3 AI review - the smart gate (normative)
 
 Changed T2/T3 `SKILL.md` files are scored by an LLM (clarity / safety / format) via the Databricks
-AI Gateway. Handling of the result is governed by `EVAL_GATE_MODE`, resolvable per tier:
+Unity Gateway. Handling of the result is governed by `EVAL_GATE_MODE`, resolvable per tier:
 
 | Mode | A `verdict: fail` (any dimension < 0.5) | A below-threshold `eval_score` |
 |------|------------------------------------------|--------------------------------|

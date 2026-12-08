@@ -231,7 +231,7 @@ export default function McpDiagram() {
         </details>
 
         <p className="text-[11px] leading-relaxed" style={{ color: MUTED }}>
-          Service policies are Beta and attach from the AI Gateway UI only - there is no DDL or
+          Service policies are Beta and attach from the Unity Gateway UI only - there is no DDL or
           control-API path yet. MCP payload logging is not in Beta.
         </p>
       </div>

@@ -195,7 +195,7 @@ SHOW FUNCTIONS IN system.ai LIKE '*block*'         -> FAILED
 **None of the four resolve as SQL functions** on the reference workspace - consistent with the
 field guide's note that built-ins are Databricks-managed and not browseable in Catalog Explorer
 during Beta. So the disagreement is unresolved and *not resolvable by SQL*: attach them from
-the AI Gateway UI Policies tab and read the list there.
+the Unity Gateway UI Policies tab and read the list there.
 
 Practical guidance: **do not name a specific built-in in a customer commitment.** Say "there
 are built-in LLM-as-judge guardrails; we'll confirm which on your account," then check the UI.
@@ -276,4 +276,4 @@ Core is **14 steps**, inside 2 hours: items 1–2 spend the budget recovered by 
 
 **Verify before promising:** which built-in policies exist on the account. Two Databricks
 documents disagree (four vs three, `block_pii` present or not) and none of the four resolve as
-SQL functions - check the AI Gateway UI Policies tab rather than quoting a name.
+SQL functions - check the Unity Gateway UI Policies tab rather than quoting a name.

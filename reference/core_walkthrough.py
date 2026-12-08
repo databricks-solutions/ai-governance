@@ -124,7 +124,7 @@ try:
     for n in names[:20]:
         print(" -", n)
 except Exception as e:
-    print("Could not list model services (Unity AI Gateway may not be enabled):", str(e)[:200])
+    print("Could not list model services (Unity Gateway may not be enabled):", str(e)[:200])
 
 # COMMAND ----------
 
@@ -178,7 +178,7 @@ for r in run_sql(load_query("usage_by_project", project=f"'{PROJECT}'")):
 
 # MAGIC %md
 # MAGIC ## Cost 7 - Rate limits (manual)
-# MAGIC Rate limits are the hard throughput control (HTTP 429). Set them in the AI Gateway UI on
+# MAGIC Rate limits are the hard throughput control (HTTP 429). Set them in the Unity Gateway UI on
 # MAGIC the endpoint, then read them back:
 
 # COMMAND ----------
@@ -213,18 +213,18 @@ except Exception as e:
 
 # MAGIC %md
 # MAGIC ## Control 12 · 13 - Guardrails & MCP policy (mostly manual)
-# MAGIC - **Guardrails:** configure PII/safety in the AI Gateway UI; the keyword blocklist is a UC
+# MAGIC - **Guardrails:** configure PII/safety in the Unity Gateway UI; the keyword blocklist is a UC
 # MAGIC   SQL function you attach. Test by sending a prompt that should be blocked - a block is the
 # MAGIC   pass condition.
 # MAGIC - **MCP policy:** a UC SQL function returning ALLOW/DENY. Note `to_variant_object(...)`
 # MAGIC   (not `to_variant`) and cast VARIANT paths: `event:context.tool.name::STRING`. Attach it
-# MAGIC   in the AI Gateway UI, then call the service over JSON-RPC to confirm DENY on a write tool.
+# MAGIC   in the Unity Gateway UI, then call the service over JSON-RPC to confirm DENY on a write tool.
 
 # COMMAND ----------
 
 # These are the same DDLs the app runs, loaded from queries/ so there's one source of truth.
 # Creating a function is the one write here; it changes no endpoint behavior until you ATTACH it
-# in the AI Gateway UI.
+# in the Unity Gateway UI.
 if CATALOG and SCHEMA:
     keyword_ddl = load_query(
         "keyword_blocklist_policy",

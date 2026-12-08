@@ -6,7 +6,7 @@
 -- `to_variant`), and VARIANT paths must be cast - `event:context.tool.name::STRING`.
 --
 -- Creating the function is the automatable half; ATTACHING it to the MCP service is done in the
--- AI Gateway UI (Beta). Evaluation is fail-closed: an error while evaluating means DENY.
+-- Unity Gateway UI (Beta). Evaluation is fail-closed: an error while evaluating means DENY.
 --
 -- Placeholders (the app fills these from config/workshop.yaml):
 --   ${function_fqn} - catalog.schema.function name, e.g. main.ai_governance_workshop.mcp_read_only_policy

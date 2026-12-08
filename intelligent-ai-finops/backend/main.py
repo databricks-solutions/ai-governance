@@ -114,7 +114,7 @@ def reliability(days: int = 30):
 
 @app.get("/api/governance/config")
 def governance_config(models: str = ""):
-    """V2: the LIVE per-endpoint AI Gateway config (usage tracking, rate limits,
+    """V2: the LIVE legacy serving-endpoint `ai_gateway` config (usage tracking, rate limits,
     guardrails, inference tables, fallbacks) read via the SDK + cached in-process."""
     from . import governance
     from . import models as model_registry
@@ -129,7 +129,7 @@ class GatewayUpdateIn(BaseModel):
 
 @app.post("/api/governance/update")
 def governance_update(body: GatewayUpdateIn, request: Request):
-    """V2: WRITE the endpoint's AI Gateway config AS THE SIGNED-IN USER (Databricks Apps
+    """V2: WRITE the legacy serving-endpoint `ai_gateway` config AS THE SIGNED-IN USER (Databricks Apps
     on-behalf-of-user). System pay-per-token endpoints are platform-managed - the app SP
     can't manage them, but a human admin can, so we execute the write with the user's
     forwarded token. Returns the refreshed live config + whether it ran as the user."""

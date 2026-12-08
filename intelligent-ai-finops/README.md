@@ -1,7 +1,7 @@
 # Intelligent AI FinOps (V2)
 
 A deployable Databricks App that turns the "route each query to the cheapest model
-that still clears a quality bar" story into a working product on **Unity AI Gateway
+that still clears a quality bar" story into a working product on **Unity Gateway
 + Model Serving**. V2 is a real router and a real FinOps view, not just a slideshow:
 
 - **The app is the gateway.** It exposes an OpenAI-compatible `POST /v1/chat/completions`

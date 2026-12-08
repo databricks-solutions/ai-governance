@@ -180,13 +180,13 @@ print(json.dumps({"messages": [{"role": "user", "content": instructions}],
 PYEOF
 )
 
-echo "==> Calling AI gateway: ${AI_ENDPOINT_NAME}..."
+echo "==> Calling Unity Gateway: ${AI_ENDPOINT_NAME}..."
 RESPONSE=$(curl -sf \
   -H "Authorization: Bearer ${BEARER}" \
   -H "Content-Type: application/json" \
   -d "$REQUEST_BODY" \
   "$ENDPOINT_URL") || {
-  echo "WARNING: AI gateway call failed (network/auth error). Running advisory mode." >&2
+  echo "WARNING: Unity Gateway call failed (network/auth error). Running advisory mode." >&2
   exit 0
 }
 
@@ -292,7 +292,7 @@ for k in ('clarity', 'safety', 'format'):
     note = str(dim.get('note', '')).replace('|', '\\|').replace('\n', ' ')
     lines.append(f"| {k.capitalize()} | {dim.get('score', 0.0)} | {note} |")
 lines += ["", f"**Summary:** {d.get('summary','')}", "",
-          f"*Reviewed by `{endpoint}` via Databricks AI Gateway. eval_score = min of the dimension "
+          f"*Reviewed by `{endpoint}` via Unity Gateway. eval_score = min of the dimension "
           f"scores. Hard gate = verdict (any dimension below 0.5 fails); the {threshold} threshold is "
           f"handled per EVAL_GATE_MODE='{mode}' (advisory = warn, human-review = warn + flag, "
           "auto-drop = block). On merge the score is recorded in the build's report, not committed "

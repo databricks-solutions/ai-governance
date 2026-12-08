@@ -563,7 +563,7 @@ def t_rate_limits() -> TestResult:
 
     Rate limits are the *hard* cost control - budgets alert (hard blocking is still rolling
     out), whereas an exceeded rate limit returns HTTP 429 immediately. Read-only: limits live
-    in the service's `config.rate_limits`; set them in the AI Gateway UI so the app never
+    in the service's `config.rate_limits`; set them in the Unity Gateway UI so the app never
     changes throughput on a customer service.
     """
     fqn = governed_service_fqn()
@@ -578,7 +578,7 @@ def t_rate_limits() -> TestResult:
                      "re-run.", service=fqn, error=str(e)[:300])
     if not limits:
         return _todo(
-            f"No rate limits on `{fqn}` yet. Add one in the AI Gateway UI "
+            f"No rate limits on `{fqn}` yet. Add one in the Unity Gateway UI "
             f"(config suggests {want}/user/min), then re-run.",
             service=fqn, configured_target=want,
             note="An exceeded rate limit returns HTTP 429 - this is the hard throughput "
@@ -943,7 +943,7 @@ def t_create_mcp_policy() -> TestResult:
     try:
         fetchall(ddl)
         return _ok(f"Created policy function `{fqn}`.", function=fqn, denies=deny, ddl=ddl,
-                   next="Attach it to the MCP service in the AI Gateway UI (next step).")
+                   next="Attach it to the MCP service in the Unity Gateway UI (next step).")
     except ValueError as e:      # invalid identifier in config
         return _fail(str(e))
     except Exception as e:
@@ -991,7 +991,7 @@ def t_test_mcp_policy() -> TestResult:
         "read_tool": {"tool": allow_tool, "decision": allow_decision, "expected": "ALLOW"},
         "service": mcp.get("builtin_service"),
         "deep_link": deep_links.mcp_service(mcp.get("builtin_service", "")),
-        "note": "Policy LOGIC verified here. Attach the policy in the AI Gateway UI (Beta: "
+        "note": "Policy LOGIC verified here. Attach the policy in the Unity Gateway UI (Beta: "
                 "UI-only) and invoke the tool from an agent to prove enforcement end to end.",
     }
     if deny_decision == "DENY" and allow_decision == "ALLOW":
@@ -1418,7 +1418,7 @@ def t_rate_limit_429_demo() -> TestResult:
                    **detail)
     return _todo(
         f"Sent {burst} request(s) to `{name}` with no 429. Set a low per-user rate limit in the "
-        "AI Gateway UI and re-run. Two things to check: rate-limit changes can take up to ~1-2 "
+        "Unity Gateway UI and re-run. Two things to check: rate-limit changes can take up to ~1-2 "
         "hours to take effect, and the limit must apply to THIS app's identity (its service "
         "principal) or be endpoint-wide - a per-user limit on a different user will not trip "
         "from here.", **detail,
@@ -1477,7 +1477,7 @@ def t_mcp_inventory() -> TestResult:
     """
     out = mcp.list_mcp_services()
     if not out["ok"]:
-        return _fail("Could not list MCP services. The MCP/AI Gateway preview may not be "
+        return _fail("Could not list MCP services. The MCP/Unity Gateway preview may not be "
                      "enabled on this account, or the caller lacks metastore access.",
                      error=out["error"],
                      hint="GET /api/2.1/unity-catalog/mcp-services")
@@ -1546,7 +1546,7 @@ def t_mcp_service_tools() -> TestResult:
             return _todo(
                 f"`{svc}` returned 403 - the service exists but this caller is not "
                 "entitled, or per-user OAuth consent has not been completed. Open the "
-                "service in the AI Gateway UI and use Login, then re-run.",
+                "service in the Unity Gateway UI and use Login, then re-run.",
                 service=svc, url=url, error=out["error"], plane="1 (authenticate)")
         return _fail(f"tools/list failed against `{svc}`.", service=svc, url=url,
                      error=out["error"], plane="1+2")
@@ -1733,7 +1733,7 @@ def t_mcp_policy_enforcement() -> TestResult:
         "function": fqn, "service": svc, "plane": "3 (behavior)",
         "denied_probe": denied, "allowed_probe": allowed,
         "deep_link": deep_links.mcp_service(svc),
-        "next": f"Attach `{fqn}` to `{svc}` in the AI Gateway UI (Policies tab), then call "
+        "next": f"Attach `{fqn}` to `{svc}` in the Unity Gateway UI (Policies tab), then call "
                 f"`{deny_tool}` from an agent and confirm the structured DENY error.",
         "beta_limits": "SQL-only policies; UI-only attachment; applies to all account "
                        "users; evaluation is fail-closed (an error during evaluation "
@@ -1769,7 +1769,7 @@ def t_mcp_external_readiness() -> TestResult:
     steps = [
         "1. Catalog → Connections → Create connection → HTTP. Server URL + auth "
         "(bearer token, OAuth M2M/U2M, or Dynamic Client Registration).",
-        "2. Register the MCP Service against that connection (AI Gateway → MCPs → "
+        "2. Register the MCP Service against that connection (Unity Gateway → MCPs → "
         "Register MCP Server) and select which tools to expose.",
         "3. Complete per-user OAuth consent on the service page (Login).",
         "4. GRANT EXECUTE on the mcp_service to the pilot group. Do NOT grant "
@@ -2119,7 +2119,7 @@ def t_agent_versions() -> TestResult:
 def t_agent_sp_attribution() -> TestResult:
     """The agent-identity gap: do custom agent endpoints carry limits, guardrails, usage tracking?
 
-    Custom agent endpoints deployed on the gateway may lack the AI Gateway controls a model
+    Custom agent endpoints deployed on the gateway may lack the legacy serving-endpoint `ai_gateway` controls a model
     endpoint has - rate limits, guardrails, usage tracking - and an agent's service principal may
     not even be selectable in the rate-limit UI. Inspects agent-like serving endpoints (matched
     by name) and reports which controls each has configured. Never raises.
@@ -2154,7 +2154,7 @@ def t_agent_sp_attribution() -> TestResult:
     }
     if not rows:
         return _todo("No agent-like serving endpoints found by name. If your agent endpoints use "
-                     "a different naming scheme, check their AI Gateway config (rate limits, "
+                     "a different naming scheme, check their legacy serving-endpoint `ai_gateway` config (rate limits, "
                      "guardrails, usage tracking) directly.", **detail)
     gaps = [r for r in rows if not (r["usage_tracking"] and r["rate_limits"])]
     if gaps:

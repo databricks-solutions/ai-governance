@@ -153,7 +153,7 @@ signal. Dropped deliberately (see §8).
 | Catalog | **Customer, in advance** | Must exist. `--var="catalog=..."`, mirrored in `config/workshop.yaml`. |
 | Schema | **The bundle** (`resources.schemas`) | Was missing before; the policy step failed on any fresh workspace. |
 | Service-policy function | The app (`create_mcp_policy`) | `CREATE OR REPLACE FUNCTION`; needs `CREATE FUNCTION`. |
-| Inference table | AI Gateway UI | `<catalog>.<schema>.<prefix>_payload`. Needs an external-storage catalog. |
+| Inference table | Unity Gateway UI | `<catalog>.<schema>.<prefix>_payload`. Needs an external-storage catalog. |
 | MCP service | Built-in (`system.ai.*`) | e.g. `system.ai.atlassian`. Grant with `GRANT EXECUTE`. |
 | Progress volume | **The bundle** (`resources.volumes`) | Managed volume `<catalog>.<schema>.workshop_state`. Holds `progress.json`; needs `READ/WRITE VOLUME`. Progress only - the workshop runs without it. |
 

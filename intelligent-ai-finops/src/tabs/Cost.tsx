@@ -897,7 +897,7 @@ function Counterfactual({ cf }: { cf: Counterfactual }) {
 // ---- Coding-agent cost tracker -------------------------------------------
 // Per-harness (Claude Code / Codex / Cursor / SDKs) + per-developer spend,
 // classified from the gateway's real user_agent and priced with the rate card.
-// The #1 Unity AI Gateway adoption motion: governing coding-agent cost.
+// The #1 Unity Gateway adoption motion: governing coding-agent cost.
 const HARNESS_HEX: Record<string, string> = {
   'Claude Code': '#D97757', Codex: '#67C7E8', Cursor: '#B487D0', Windsurf: '#4FD79E',
 };

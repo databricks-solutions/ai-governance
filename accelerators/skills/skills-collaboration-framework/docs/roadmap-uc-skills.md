@@ -6,7 +6,7 @@ The same Git + CI authoring pipeline carries through all three; only the **publi
 
 1. **Today - Databricks is the central skill repository.** Git + CI publishes governed skills to
    `/Workspace/.assistant/skills/`; Genie Code auto-loads them. The repo is the single source of truth.
-2. **Next - Unity AI Gateway becomes the serving layer.** The Git + CI pipeline becomes the
+2. **Next - Unity Gateway becomes the serving layer.** The Git + CI pipeline becomes the
    Gateway's *supply chain*. Only the publish step changes; the governed library carries over with
    **zero rework**.
 3. **Then - any model or agent requests governed skills from the Gateway.** External models/agents
@@ -27,14 +27,14 @@ deprecation enforcement) lives entirely in the Git + CI layer.
 ## Tomorrow: UC Skills Securable
 
 Databricks is building a **UC Skills** securable - a first-class Unity Catalog object distributed
-via AI Gateway MCP. When it ships, the only change in this framework is in `sync-skills.sh`:
+via Unity Gateway MCP. When it ships, the only change in this framework is in `sync-skills.sh`:
 
 | Today (folder sync) | Tomorrow (UC Skills) |
 |---------------------|----------------------|
 | `databricks workspace import-dir tier2/platform /.assistant/skills` (skills land flat) | `databricks uc skills publish tier2/platform/pipeline-cost-analyzer --catalog main --schema skills` |
 | Tier isolation via separate workspaces (per-tier/domain sync targets) | Tier isolation via UC grant scopes |
 | `users` group = CAN_READ on folder | `GRANT READ ON SKILL main.skills.pipeline-cost-analyzer TO platform_users` |
-| Genie Code reads from workspace folder | Genie Code + Claude Code + Cursor read from AI Gateway MCP |
+| Genie Code reads from workspace folder | Genie Code + Claude Code + Cursor read from Unity Gateway MCP |
 | Deprecation = `workspace delete` | Deprecation = `DROP SKILL` or revoke grant |
 
 ## What survives the migration
@@ -48,7 +48,7 @@ Every layer except the sync step is preserved:
 - **Deprecation** - `prune-deprecated.sh` swaps `workspace delete` for `DROP SKILL`
 - **Vendor-neutral CI** - Azure Pipelines calls the updated `sync-skills.sh`; the same scripts port to GitHub Actions or any CI unchanged
 
-## Distribution via AI Gateway MCP
+## Distribution via Unity Gateway MCP
 
 UC Skills exposed via MCP allow any MCP-compatible client (Genie Code, Claude Code, Cursor, VS Code
 Copilot) to load enterprise-governed skills without workspace folder access. The `SKILL.md` name +

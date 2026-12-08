@@ -1,6 +1,6 @@
 """Coding-agent cost tracker - per-harness + per-developer spend from real gateway usage.
 
-The #1 Unity AI Gateway adoption motion is governing coding-agent spend (Claude
+The #1 Unity Gateway adoption motion is governing coding-agent spend (Claude
 Code, Codex, Cursor, ...). system.ai_gateway.usage carries a `user_agent` per
 request, so we classify each request to a harness and roll up REAL spend (real
 tokens x the published DBU rate card, same basis as the rest of the app) by

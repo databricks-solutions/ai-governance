@@ -6,7 +6,7 @@
 #   id       : stable key used for progress tracking (the JSON progress file on the UC volume)
 #   title    : shown in the UI
 #   tier     : mandatory | recommended | optional - shown as a badge so the room scans fast
-#   where    : where the action runs (this app / AI Gateway UI / Account console)
+#   where    : where the action runs (this app / Unity Gateway UI / Account console)
 #   outcome  : the one-line result (shown under the title), direct and imperative
 #   concept  : short "why + how" (markdown). Point-form. Implementation first.
 #   action   : optional Try-It test; `test` names a backend test (see server/routes/tests.py)
@@ -100,7 +100,7 @@ pillars:
       - id: control_model_service
         title: "Control: Create the governed model service"
         tier: mandatory
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Stand up a governed model service (catalog.schema.service): the attach point for rate limits, guardrails, policies, and an inference table that logs every payload."
         concept: |
           Every control in this workshop attaches to a **governed model service**: a Unity
@@ -112,7 +112,7 @@ pillars:
           limits (Cost) and guardrails (below).
 
           - **Try It** checks whether the model service exists. If not, it hands you the config to
-            create it in the AI Gateway UI.
+            create it in the Unity Gateway UI.
           - **Verify** confirms it is present with its rate-limit and inference-table config.
 
           The app never creates the service unattended on a customer workspace. You create it in
@@ -148,12 +148,12 @@ pillars:
       - id: control_guardrails
         title: "Control: Prove a guardrail blocks a prompt"
         tier: mandatory
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Screen inputs and outputs for PII and unsafe content, and prove a blocked prompt is actually stopped."
         depends_on: [control_model_service]
         concept: |
           Guardrails screen inputs and outputs for PII, unsafe content, and blocked keywords. Set
-          PII and safety filters in the AI Gateway UI. There is no full CRUD API yet. The keyword
+          PII and safety filters in the Unity Gateway UI. There is no full CRUD API yet. The keyword
           blocklist is a UC SQL function you attach as a policy.
 
           A **blocked** request is the pass condition.
@@ -190,7 +190,7 @@ pillars:
           label: Create the policy function
           test: create_mcp_policy
         manual:
-          label: Attach the policy in the AI Gateway UI
+          label: Attach the policy in the Unity Gateway UI
           deep_link: mcp_service
         verify:
           label: Test a write tool (expect DENY) and a read tool (expect ALLOW)
@@ -251,7 +251,7 @@ pillars:
           `queries/endpoint_inventory_v1_v3.sql`.
 
           For the migration path off v1/v2, see the
-          [Migration guide: moving to Unity AI Gateway](https://kb.databricks.com/unity-catalog/migration-guide-moving-to-unity-ai-gateway).
+          [Migration guide: moving to Unity Gateway](https://kb.databricks.com/unity-catalog/migration-guide-moving-to-unity-ai-gateway).
           For the recommended rollout, see the
           [AI Governance field portal](http://go/aigovernance) (Databricks internal link).
         action:
@@ -380,7 +380,7 @@ pillars:
       - id: cost_rate_limits
         title: "Cost: Enforce rate limits (QPM/TPM)"
         tier: mandatory
-        where: AI Gateway UI
+        where: Unity Gateway UI
         outcome: "Enforce QPM/TPM rate limits per service, user, and group, and see HTTP 429 when exceeded."
         depends_on: [control_model_service]
         concept: |
@@ -393,7 +393,7 @@ pillars:
           governed model service you created in the Control tab.
 
           **Try It** reads the limits set on it (QPM and TPM), per service, user, and group. Set
-          limits in the AI Gateway UI so the workshop never changes throughput on a live service.
+          limits in the Unity Gateway UI so the workshop never changes throughput on a live service.
         action:
           label: Show enforced rate limits
           test: rate_limits
