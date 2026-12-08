@@ -7,7 +7,7 @@ uses it. Cite this when a customer asks "what is the app actually doing to my wo
 returns HTTP 200 for *every* URL under `/api/workspace/`, including
 `/api/workspace/totallyfakegroup/nope`. Deep links therefore cannot be verified from a
 script, and a 404 in a customer-facing app is worse than no link. So this file cites the one
-URL confirmed to exist - the AI Gateway group index - and gives exact paths you can search
+URL confirmed to exist - the Unity Gateway group index - and gives exact paths you can search
 for within it:
 
 > **https://docs.databricks.com/api/workspace/aigateway**
@@ -116,7 +116,7 @@ Provider-native paths (not used by the app, documented for the accelerator):
 `/ai-gateway/openai/v1`, `/ai-gateway/anthropic`, `/ai-gateway/gemini`,
 `/ai-gateway/cursor/v1`, `/ai-gateway/codex/v1`.
 
-## 4. Serving endpoints and AI Gateway config
+## 4. Serving endpoints and legacy per-endpoint Unity Gateway config
 
 | Operation | Method + path | Used by |
 |---|---|---|
@@ -124,7 +124,7 @@ Provider-native paths (not used by the app, documented for the accelerator):
 | Get serving endpoint | `GET /api/2.0/serving-endpoints/{name}` | `verify_governed_endpoint`, `rate_limits`, `endpoint_acl` |
 | Query serving endpoint | `POST /api/2.0/serving-endpoints/{name}/invocations` | `test_guardrail` |
 | Endpoint ACL | `GET /api/2.0/permissions/serving-endpoints/{endpoint_id}` | `endpoint_acl` |
-| AI Gateway config on an endpoint | `GET` / `PUT /api/2.0/serving-endpoints/{name}/ai-gateway` | read-only via the SDK in `rate_limits` |
+| Legacy per-endpoint Unity Gateway config (the serving-endpoint `ai_gateway` block) | `GET` / `PUT /api/2.0/serving-endpoints/{name}/ai-gateway` | read-only via the SDK in `rate_limits` |
 
 Two things about the ACL operation that cost a debugging cycle each, both verified live:
 
@@ -166,7 +166,7 @@ Worth stating plainly - these are the ones that surprise people mid-workshop.
 | Thing | Reality |
 |---|---|
 | **Attaching a service policy** | **UI-only** in Beta. No REST operation, no `ALTER ... SET SERVICE POLICY` DDL. The app creates the policy *function* (SQL) and verifies its logic by evaluating it against a synthetic event; attachment is the manual step. |
-| Guardrail config (PII, safety) | Configurable in the AI Gateway UI. The legacy `ai_gateway.guardrails` object on a serving endpoint is a different, older surface. |
+| Guardrail config (PII, safety) | Configurable in the Unity Gateway UI. The legacy `ai_gateway.guardrails` object on a serving endpoint is a different, older surface. |
 | Account-console budgets | Account-level, not a workspace API. Manual step with a cloud-aware deep link. |
 | Creating a governed endpoint | Intentionally not automated - the app never creates or mutates endpoints on a customer workspace. |
 

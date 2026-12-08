@@ -116,7 +116,7 @@ try:
     print("  rate_limits configured:", bool(conf.get("rate_limits")))
     print("  inference table:", bool(conf.get("inference_table_config") or conf.get("auto_capture_config")))
 except Exception as e:
-    print(f"✗ {FQN} not found - create it in the AI Gateway UI in front of the base model, "
+    print(f"✗ {FQN} not found - create it in the Unity Gateway UI in front of the base model, "
           f"attach an inference table + rate limits, then re-run.\n  {str(e)[:300]}")
 
 # COMMAND ----------
@@ -126,7 +126,7 @@ except Exception as e:
 # MAGIC
 # MAGIC A service policy is a UC SQL function returning `to_variant_object(...)` with `result`
 # MAGIC (ALLOW/DENY/ASK). **Creating the function is automatable; ATTACHING it to the service is
-# MAGIC UI-only in Beta** (AI Gateway > Policies). Two policies the workshop uses - model-service
+# MAGIC UI-only in Beta** (Unity Gateway > Policies). Two policies the workshop uses - model-service
 # MAGIC keyword blocklist, and MCP-service write-tool deny. The app ships these as
 # MAGIC `queries/keyword_blocklist_policy.sql` and `queries/mcp_service_policy.sql`.
 
@@ -134,7 +134,7 @@ except Exception as e:
 
 # MAGIC %sql
 # MAGIC -- Keyword-blocklist guardrail for the governed MODEL service (event carries the prompt).
-# MAGIC -- Attach it in the AI Gateway Policies tab (ON_CALL) after creating it. Fail-closed.
+# MAGIC -- Attach it in the Unity Gateway Policies tab (ON_CALL) after creating it. Fail-closed.
 # MAGIC CREATE OR REPLACE FUNCTION ${catalog}.${schema}.keyword_blocklist_policy(event VARIANT)
 # MAGIC RETURNS VARIANT
 # MAGIC RETURN CASE
@@ -149,7 +149,7 @@ except Exception as e:
 
 # MAGIC %sql
 # MAGIC -- MCP service policy: ALLOW reads, DENY named write tools (event carries the tool name).
-# MAGIC -- Attach it in the AI Gateway Policies tab on the MCP service.
+# MAGIC -- Attach it in the Unity Gateway Policies tab on the MCP service.
 # MAGIC CREATE OR REPLACE FUNCTION ${catalog}.${schema}.mcp_read_only_policy(event VARIANT)
 # MAGIC RETURNS VARIANT
 # MAGIC RETURN CASE

@@ -1,9 +1,9 @@
 """Tab 2 - the context-routing stage engine (§6.2), rebuilt from the v1 flow
-stages plus the full Unity AI Gateway feature set.
+stages plus the full Unity Gateway feature set.
 
 Stages are NOT decorative: each mutates a shared request context and the outcome
 genuinely changes (serving before classification defaults to frontier and costs
-more - the teaching moment). Many stages are Unity AI Gateway features the field
+more - the teaching moment). Many stages are Unity Gateway features the field
 can open and configure/inspect, so this doubles as a Gateway demo.
 
 Routing is interactive: the caller passes which model represents each tier
@@ -37,7 +37,7 @@ QUESTIONS = [
     {"id": "q10", "t": "We're weighing a $400M acquisition financed with cash, debt, and stock - build the full valuation (DCF, comps, accretion/dilution, downside cases) and give a go/no-go recommendation.", "cx": 96},
 ]
 
-# Stage catalogue. `feature` names the Unity AI Gateway (or platform) capability a
+# Stage catalogue. `feature` names the Unity Gateway (or platform) capability a
 # dropped node can open and configure/inspect; None = not separately configurable.
 #   (name, category, cfg, feature)
 STAGES = {

@@ -90,7 +90,7 @@ resources:
   apps:
     intelligent_ai_finops_v2:
       name: intelligent-ai-finops-v2
-      description: "Intelligent AI FinOps: governed multi-model routing on Databricks (FMAPI + Unity AI Gateway)."
+      description: "Intelligent AI FinOps: governed multi-model routing on Databricks (FMAPI + Unity Gateway)."
       source_code_path: .
       # On-behalf-of-user scopes so admin governance writes (rate limits, guardrails,
       # usage) execute as the signed-in user. `model-serving` = manage serving

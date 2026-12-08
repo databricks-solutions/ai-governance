@@ -149,7 +149,7 @@ def demo_judge(m: Model) -> float:
 
 
 class GuardrailBlocked(Exception):
-    """Raised when a serving endpoint's AI Gateway INPUT guardrail (safety/PII)
+    """Raised when a legacy per-endpoint Unity Gateway INPUT guardrail (safety/PII)
     rejects the prompt before the model runs (HTTP 400, finishReason=
     input_guardrail_triggered). Not retryable and not our bug - surfaced to the UI
     as a clear per-lane reason (often a false positive) instead of a generic error,

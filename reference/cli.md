@@ -75,7 +75,7 @@ runsql workshop_app/queries/budget_status.sql
 # 9 - Usage attributed to a project tag (request- vs endpoint-tagged)
 runsql workshop_app/queries/usage_by_project.sql "s/\${project}/'ai_governance_workshop'/g"
 
-# 7 - Rate limits: set in the AI Gateway UI, then read back
+# 7 - Rate limits: set in the Unity Gateway UI, then read back
 databricks serving-endpoints get <governed-endpoint> -o json | jq '.ai_gateway.rate_limits'
 ```
 

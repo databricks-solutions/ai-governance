@@ -183,7 +183,7 @@ print("Created", f"{CATALOG}.{SCHEMA}.{POLICY_FN}")
 # MAGIC ## Step 8 - Verify DENY / ALLOW logic (`mcp_policy_enforcement`)
 # MAGIC Evaluate the policy function against synthetic events before attaching it. A write tool
 # MAGIC should return DENY; a read tool should return ALLOW. (Attaching the policy to the
-# MAGIC service itself is a manual step in the AI Gateway UI.)
+# MAGIC service itself is a manual step in the Unity Gateway UI.)
 
 # COMMAND ----------
 

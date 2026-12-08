@@ -95,7 +95,7 @@ gated personal namespace, not a private folder.
    - `LintAndScan` - show green
    - `ValidateMeta` - show green (tier matches registry, name matches, domain is mapped in `workspaces.json`)
    - `SkillTests` - show green (per-skill regression assertions from `TESTS.yaml`)
-   - `AIReview` - **show the PR comment** (verdict, score, rationale from AI Gateway; advisory at T2)
+   - `AIReview` - **show the PR comment** (verdict, score, rationale from Unity Gateway; advisory at T2)
 8. Approve as steward + merge
 9. Watch the merge build's **Sync** stage → `sync-skills.sh 2 platform` runs (publishing to the STAGING workspace), then the **Report eval_score** step attaches an "AI Skill Review" report to the build summary and tags the build `eval-<skill>-<score>` (the score lives in the build, never written back to the protected `main` branch)
 10. Show workspace: `databricks workspace list /.assistant/skills` (STAGING) → `pipeline-cost-analyzer` appears at the **top level** (flat - the `tier2/platform/` structure lives only in Git, never in the workspace; `TESTS.yaml` is stripped by the sync)

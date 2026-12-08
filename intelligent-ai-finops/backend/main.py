@@ -96,8 +96,8 @@ def _warm_cost_cache():
 def coding_agents(days: int = 30):
     """Coding-agent cost tracker: per-harness (Claude Code / Codex / Cursor / SDKs)
     and per-developer spend, classified from system.ai_gateway.usage.user_agent and
-    priced with the published DBU rate card. Real data; cached 5 min. The #1 Unity AI
-    Gateway adoption motion. Returns {"source":"unavailable"} if system tables can't be
+    priced with the published DBU rate card. Real data; cached 5 min. The #1
+    Unity Gateway adoption motion. Returns {"source":"unavailable"} if system tables can't be
     read (app never hard-fails)."""
     from . import codingagents
     return JSONResponse(codingagents.overview(days))
@@ -114,8 +114,11 @@ def reliability(days: int = 30):
 
 @app.get("/api/governance/config")
 def governance_config(models: str = ""):
-    """V2: the LIVE per-endpoint AI Gateway config (usage tracking, rate limits,
-    guardrails, inference tables, fallbacks) read via the SDK + cached in-process."""
+    """V2: the LIVE legacy per-endpoint Unity Gateway config.
+
+    Reads the serving-endpoint `ai_gateway` block via the SDK + caches in-process:
+    usage tracking, rate limits, guardrails, inference tables, fallbacks.
+    """
     from . import governance
     from . import models as model_registry
     ids = [m for m in models.split(",") if m] or [m.id for m in model_registry.registry()]
@@ -129,8 +132,10 @@ class GatewayUpdateIn(BaseModel):
 
 @app.post("/api/governance/update")
 def governance_update(body: GatewayUpdateIn, request: Request):
-    """V2: WRITE the endpoint's AI Gateway config AS THE SIGNED-IN USER (Databricks Apps
-    on-behalf-of-user). System pay-per-token endpoints are platform-managed - the app SP
+    """V2: WRITE the legacy per-endpoint Unity Gateway config AS THE SIGNED-IN USER.
+
+    Writes the serving-endpoint `ai_gateway` block with Databricks Apps
+    on-behalf-of-user auth. System pay-per-token endpoints are platform-managed - the app SP
     can't manage them, but a human admin can, so we execute the write with the user's
     forwarded token. Returns the refreshed live config + whether it ran as the user."""
     from . import governance

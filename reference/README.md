@@ -22,7 +22,7 @@ We reviewed the app's server code so you can vouch for it. In short:
   on the UC volume; a governed endpoint *only if you run that step* (it will not create
   endpoints unattended - it reports a to-do instead); a keyword-blocklist / MCP policy **SQL
   function**; and project **tags** on a service. Guardrails and rate limits are set by **you**
-  in the AI Gateway UI - the app never changes throughput or guardrails on a live endpoint.
+  in the Unity Gateway UI - the app never changes throughput or guardrails on a live endpoint.
 - **It never reads secret values.** The provider-secret check only confirms an endpoint
   references `{{secrets/...}}`; the audit scan looks for secret-*shaped* strings and reports a
   count - it does not store or transmit them.
@@ -37,7 +37,7 @@ reproduced inline in [`core_walkthrough.py`](core_walkthrough.py).
 
 - The Databricks CLI, logged in: `databricks auth login --host https://<workspace>...`
 - A running SQL warehouse (get its id with `databricks warehouses list`).
-- Unity AI Gateway enabled on the account (see [`PREREQUISITES`](../workshop_app/docs/PREREQUISITES.md)).
+- Unity Gateway enabled on the account (see [`PREREQUISITES`](../workshop_app/docs/PREREQUISITES.md)).
 - For the telemetry steps: the two `system` grants (`system.ai_gateway`, `system.access`).
 
 Run a query file against your warehouse via the Statement Execution API (the CLI has no
@@ -68,13 +68,13 @@ REST-only steps (governed endpoint, ACLs, model services, MCP JSON-RPC) - see
 | 4 | Models & prices | Read `cost.routing` in [`workshop.yaml`](../workshop_app/config/workshop.yaml). |
 | 5 | Routing compare | Call each model's endpoint on the gateway chat path and compare tokens/cost - see `core_walkthrough.py`. |
 | 6 | Spend by model | [`queries/spend_by_model.sql`](../workshop_app/queries/spend_by_model.sql). |
-| 7 | Rate limits | Set in the AI Gateway UI on the endpoint; read back with `databricks serving-endpoints get <name>`. |
+| 7 | Rate limits | Set in the Unity Gateway UI on the endpoint; read back with `databricks serving-endpoints get <name>`. |
 | 8 | Budgets | Create in the account console. Team leads / non-admins can watch their own spend with [`queries/budget_status.sql`](../workshop_app/queries/budget_status.sql). |
 | 9 | Usage & tags | [`queries/usage_by_project.sql`](../workshop_app/queries/usage_by_project.sql) (`${project}`→`'your_project'`). Splits request-tagged (attribution) vs endpoint-tagged (budget-safe). |
 | **Control** ||
 | 10 | Governed endpoint | Create via UI, or `databricks api put /api/2.0/serving-endpoints/<name>/config` with a fallback + inference table. |
 | 11 | Endpoint ACL | `databricks api get /api/2.0/permissions/serving-endpoints/<endpoint-id>`. Watch for a broad group with `CAN_QUERY`, and keep `CAN_MANAGE` to admins. |
-| 12 | Guardrails | Configure PII/safety in the AI Gateway UI; the keyword blocklist is [`queries/keyword_blocklist_policy.sql`](../workshop_app/queries/keyword_blocklist_policy.sql) - create it, attach it in the UI, and prove it fired with [`queries/guardrail_activity.sql`](../workshop_app/queries/guardrail_activity.sql) (`${table}`→your inference table). A blocked prompt is the pass. |
+| 12 | Guardrails | Configure PII/safety in the Unity Gateway UI; the keyword blocklist is [`queries/keyword_blocklist_policy.sql`](../workshop_app/queries/keyword_blocklist_policy.sql) - create it, attach it in the UI, and prove it fired with [`queries/guardrail_activity.sql`](../workshop_app/queries/guardrail_activity.sql) (`${table}`→your inference table). A blocked prompt is the pass. |
 | 13 | MCP policy | Create [`queries/mcp_service_policy.sql`](../workshop_app/queries/mcp_service_policy.sql) (ALLOW/DENY; `to_variant_object(...)`, cast VARIANT paths: `event:context.tool.name::STRING`), attach it in the UI, test via JSON-RPC. |
 | 14 | Audit & secrets | [`queries/audit_scan.sql`](../workshop_app/queries/audit_scan.sql), then eyeball the args for `sk-`, `AKIA`, `ghp_`. |
 

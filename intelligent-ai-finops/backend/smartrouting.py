@@ -1,6 +1,6 @@
-"""Smart Routing decision: the Unity AI Gateway explainability model, over the app's router.
+"""Smart Routing decision: the Unity Gateway explainability model, over the app's router.
 
-Databricks Unity AI Gateway Smart Routing (Beta, Aug 2026) classifies each request
+Unity Gateway Smart Routing (Beta, Aug 2026) classifies each request
 by task-type family, language family and complexity, then routes it to the cheapest
 capable model - and surfaces that decision so it is visible and auditable. The
 shipped Beta targets coding-agent harnesses (Claude Code / Codex via `ucode` /

@@ -1,4 +1,4 @@
-"""The Unity AI Gateway box (Tab 2).
+"""The Unity Gateway box (Tab 2).
 
 A question (predefined or free-text) enters the gateway; the customer picks 2-3
 candidate models and ticks the governance features they want applied. The router
@@ -47,12 +47,12 @@ def _rate_check(user: str, per_min: int) -> tuple[bool, int]:
 
 # Governance features shown as ticks in the box. `feature` maps to the config
 # panel; `label` is display text; `category` colours the tick.
-# V2: only the governance features that are READABLE + WRITABLE via the serving
-# endpoint's AI Gateway config (SDK/REST `ai_gateway`). Budgets and complexity
+# V2: only governance features that are READABLE + WRITABLE via the legacy per-endpoint
+# Unity Gateway config (the serving-endpoint `ai_gateway` block). Budgets and complexity
 # routing were dropped - they're app-side logic, not gateway config.
 # NOTE: "Usage tracking" was removed as a governance feature - it's always on for
 # system pay-per-token endpoints and has nothing to configure. Its real live state
-# is still shown (read-only) in the "Live AI Gateway config" readout.
+# is still shown (read-only) in the "Live Unity Gateway config" readout.
 FEATURES = [
     {"id": "rate-limits", "label": "Rate limits", "feature": "rate-limits"},
     {"id": "guardrails", "label": "AI guardrails", "feature": "guardrails"},

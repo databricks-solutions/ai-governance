@@ -43,7 +43,7 @@ SSN = "123-45-6789"
 # MAGIC ## Step 1 - Safety & PII guardrail on input/output (`test_guardrail`)
 # MAGIC Send a prompt containing a blocked keyword to the governed endpoint and expect a block.
 # MAGIC A block is the pass condition. (Configure the safety filter + PII detection on the
-# MAGIC endpoint first, in the AI Gateway UI.)
+# MAGIC endpoint first, in the Unity Gateway UI.)
 
 # COMMAND ----------
 

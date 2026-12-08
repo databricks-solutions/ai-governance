@@ -45,8 +45,8 @@ Ask your Databricks team for both.
 
 ## Do I need admin access to the workspace?
 
-Yes for the setup steps (creating the governed endpoint, configuring guardrails in the AI
-Gateway UI, account-console budgets). The prerequisites list the exact entitlements; confirm
+Yes for the setup steps (creating the governed endpoint, configuring guardrails in
+the Unity Gateway UI, account-console budgets). The prerequisites list the exact entitlements; confirm
 them before the day so the room isn't blocked.
 
 ## What are the prerequisites?
@@ -77,7 +77,7 @@ They're read-mostly and safe; anything destructive is surfaced as a guided manua
 ## Why do some steps say "MANUAL (UI)"?
 
 A few controls aren't yet available through the API (e.g. attaching a guardrail or a service
-policy in the AI Gateway UI, or creating an account-console budget). Those are marked MANUAL
+policy in the Unity Gateway UI, or creating an account-console budget). Those are marked MANUAL
 with a deep link to the exact place in the workspace to complete them.
 
 ## What are the six accelerators?

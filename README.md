@@ -8,13 +8,13 @@ exercises a real control against the connected workspace, and a "Verify" step th
 proves it fired. Runs in two hours hands-on, plus a short slide intro, with optional ~2-hour accelerators for deeper dives.
 ```
 
-The workshop puts the **Unity AI Gateway** - a single, governed control plane in front of the
+The workshop puts the **Unity Gateway** - a single, governed control plane in front of the
 models, tools, and agents your organization uses - in front of a room of cloud admins, AI
 governance leaders, and principal developers. It ships as a **React + FastAPI Databricks App**
 ([`workshop_app/`](workshop_app)), driven entirely by one config file so it runs on any customer
 workspace, deployed from a single Databricks Asset Bundle.
 
-> The Unity AI Gateway is in Beta. Feature availability and API shapes may change; the workshop
+> The Unity Gateway is in Beta. Feature availability and API shapes may change; the workshop
 > uses the documented REST/SDK surfaces, and every step that rides a preview reports
 > "confirm on this account" rather than a false green.
 
@@ -25,7 +25,7 @@ workspace, deployed from a single Databricks Asset Bundle.
                   │
                   ▼
         ┌────────────────────────┐
-        │   Unity AI Gateway      │  rate limits · guardrails · usage tracking
+        │   Unity Gateway        │  rate limits · guardrails · usage tracking
         │  (governed endpoint)    │  payload logging · fallbacks · traffic routing
         └───────────┬────────────┘
                     │
@@ -170,7 +170,7 @@ A separate, self-contained Databricks App ([`intelligent-ai-finops/`](intelligen
 makes the **Cost** pillar tangible: the app *is* the gateway. It exposes an OpenAI-compatible
 `POST /v1/chat/completions` proxy (`finops-auto`) that classifies each prompt, routes it to the
 **cheapest model that still clears a quality bar**, and enforces app-level guardrails, rate limits,
-a semantic cache, fallback, and a live budget, all on the same **Unity AI Gateway + Model Serving**
+a semantic cache, fallback, and a live budget, all on the same **Unity Gateway + Model Serving**
 surface. Five views: **Compare models** side by side (live streaming + LLM-as-judge, models grouped
 into Small / Medium / Complex size categories, with all-in routed-vs-most-capable economics that net
 the router cost), **Context routing** (the live `finops-auto` proxy: an auto-classifier that routes

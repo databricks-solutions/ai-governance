@@ -33,7 +33,7 @@ print(f"Schema   : {SCHEMA}")
 w = WorkspaceClient()
 
 # Host + token for the few Gateway operations driven over raw REST (the typed SDK surface for
-# AI Gateway is still expanding while the feature is in Beta).
+# Unity Gateway is still expanding while the feature is in Beta).
 _ctx = dbutils.notebook.entry_point.getDbutils().notebook().getContext()
 HOST = _ctx.apiUrl().get()
 TOKEN = _ctx.apiToken().get()
@@ -41,7 +41,9 @@ _HEADERS = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/jso
 
 
 def get_ai_gateway(endpoint_name: str = None) -> dict:
-    """Return the current AI Gateway configuration for an endpoint."""
+    """Return the current legacy per-endpoint Unity Gateway config.
+
+    Reads the serving-endpoint `ai_gateway` block."""
     name = endpoint_name or ENDPOINT_NAME
     resp = requests.get(f"{HOST}/api/2.0/serving-endpoints/{name}", headers=_HEADERS)
     resp.raise_for_status()
@@ -58,7 +60,9 @@ _GATEWAY_KEYS = [
 
 
 def put_ai_gateway(config: dict, endpoint_name: str = None) -> dict:
-    """Update the AI Gateway configuration for an endpoint, merging into what's already set.
+    """Update the legacy per-endpoint Unity Gateway config, merging existing settings.
+
+    Writes the serving-endpoint `ai_gateway` block.
 
     The `/ai-gateway` PUT replaces the *entire* gateway config, so this helper does a
     read-modify-write: it reads the current config and overlays the keys you pass. Pass a key

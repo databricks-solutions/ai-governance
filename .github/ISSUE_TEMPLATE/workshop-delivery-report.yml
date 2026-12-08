@@ -77,7 +77,7 @@ body:
         - "Select..."
         - "No issues - all prereqs met"
         - "Beta features blocked steps (specify below)"
-        - "Missing entitlements (CSP, Model Serving, Unity AI Gateway, etc.)"
+        - "Missing entitlements (CSP, Model Serving, Unity Gateway, etc.)"
         - "Account admin grants (system schema access) delayed"
         - "Console features missing or unavailable"
         - "Managed MCP not enabled"
