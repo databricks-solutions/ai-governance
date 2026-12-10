@@ -43,7 +43,9 @@ def agent_label(coding_agent: str | None) -> tuple[str, bool]:
 
 
 def coding_usage_sql(days: int) -> str:
-    """Usage rows grouped by coding agent x surface x model x requester."""
+    """Usage rows grouped by coding agent x surface x model x requester. Deliberately
+    UNLIMITED: every row feeds the totals/developer rollups and the spend spread, so a
+    LIMIT here would silently drop attributed spend. Only display lists are capped."""
     d = datasource._days(days)
     return f"""
         SELECT session_metadata.coding_agent AS coding_agent,
@@ -58,9 +60,7 @@ def coding_usage_sql(days: int) -> str:
         FROM system.ai_gateway.usage
         WHERE event_time >= now() - INTERVAL {d} DAYS AND status_code < 300
           AND destination_model IS NOT NULL
-        GROUP BY 1, 2, 3, 4
-        ORDER BY requests DESC
-        LIMIT 5000"""
+        GROUP BY 1, 2, 3, 4"""
 
 
 def coding_spend_sql(days: int) -> str:
@@ -95,6 +95,9 @@ def coding_spend_sql(days: int) -> str:
         WHERE s.frac IS NOT NULL
         GROUP BY 1, 2, 3"""
 
+
+# Developers shown in the tab (display only; totals use every row).
+DEVELOPER_DISPLAY_LIMIT = 12
 
 # 5-minute in-process cache keyed by window days.
 _CACHE: dict[int, tuple[float, dict]] = {}
@@ -146,9 +149,20 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
     unattributed = {k: max(0.0, billed_total[k] - allocated[k]) for k in billed_total}
     # Spread each (agent, requester) allocation over that pair's model/surface rows by tokens.
     pair_tok: dict[tuple[str, str], int] = {}
+    pair_rows: dict[tuple[str, str], int] = {}
     for r in rows:
         key = ((r.get("coding_agent") or ""), (r.get("requester") or "unknown"))
         pair_tok[key] = pair_tok.get(key, 0) + int(r.get("in_tok") or 0) + int(r.get("out_tok") or 0)
+        pair_rows[key] = pair_rows.get(key, 0) + 1
+    # Allocations with no usage row in this scan (e.g. the usage and billing windows differ
+    # slightly) still roll up, as their own zero-request row, so attributed $ is never lost.
+    if billed:
+        rows = list(rows) + [
+            {"coding_agent": a, "requester": u, "model": "", "surface": None, "requests": 0,
+             "sessions": 0, "in_tok": 0, "out_tok": 0, "avg_latency_ms": 0}
+            for (a, u) in alloc if (a, u) not in pair_rows]
+        for k in alloc:
+            pair_rows.setdefault(k, 1)
 
     harnesses: dict[str, dict] = {}
     devs: dict[str, dict] = {}
@@ -164,7 +178,8 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
         lat = float(r.get("avg_latency_ms") or 0)
         if billed:
             key = (agent, user)
-            share = (it + ot) / pair_tok[key] if pair_tok.get(key) else 0.0
+            # Token share within the pair; an even split when the pair has no tokens.
+            share = (it + ot) / pair_tok[key] if pair_tok.get(key) else 1.0 / pair_rows[key]
             cost = alloc.get(key, 0.0) * share
         else:
             cost = datasource._cost_usd(model, it, ot, d2u)
@@ -225,6 +240,8 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
             "hostedUsd": billed_total["hosted"], "externalUsd": billed_total["external"],
             "attributedHostedUsd": allocated["hosted"], "attributedExternalUsd": allocated["external"],
             "unattributedHostedUsd": unattributed["hosted"], "unattributedExternalUsd": unattributed["external"],
+            # Sum of every agent/developer row: equals attributedHosted + attributedExternal.
+            "rolledUpUsd": total_cost,
             "method": "token share per service per day (billing rows carry no session metadata)",
         } if billed else None,
         "externalCost": "attributed" if billed else "unsupported in estimate mode",
@@ -236,5 +253,9 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
             "codingSharePct": round(coding_cost / total_cost * 100, 1) if total_cost else 0.0,
         },
         "byHarness": by_harness,
-        "byDeveloper": by_developer[:12],
+        "byDeveloper": by_developer[:DEVELOPER_DISPLAY_LIMIT],
+        "byDeveloperTruncated": {
+            "shown": DEVELOPER_DISPLAY_LIMIT, "total": len(by_developer),
+            "hiddenUsd": sum(d["costUsd"] for d in by_developer[DEVELOPER_DISPLAY_LIMIT:]),
+        } if len(by_developer) > DEVELOPER_DISPLAY_LIMIT else None,
     }

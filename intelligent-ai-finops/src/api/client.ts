@@ -140,6 +140,7 @@ export interface CodingAgents {
   totals?: { requests: number; costUsd: number; codingRequests: number; codingCostUsd: number; codingDevelopers: number; codingSharePct: number };
   byHarness?: CodingHarness[];
   byDeveloper?: CodingDeveloper[];
+  byDeveloperTruncated?: { shown: number; total: number; hiddenUsd: number } | null;
 }
 
 // Per-agent + per-developer coding-agent spend, attributed by the gateway's

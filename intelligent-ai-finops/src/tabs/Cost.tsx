@@ -43,6 +43,7 @@ interface CostOverview {
   source: string; costSource?: string; windowDays: number;
   totals: { spendUsd: number; requests: number };
   byModel: { model: string; tier: Tier; cost: number; count: number; avgLatencyMs: number; p50LatencyMs?: number; p95LatencyMs?: number }[];
+  byModelTruncated?: { shown: number; total: number; hiddenUsd: number; billedSpendGroups: number | null } | null;
   byTier: { tier: Tier; cost: number; count: number }[];
   byUser: { user: string; group: string; cost: number; count: number }[];
   byGroup: { group: string; cost: number; count: number }[];
@@ -105,6 +106,12 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
   const dr = data.frontierDownroute, fs = data.frontierShare;
   const potentialSaved = Math.max(0, dr.frontierSpendUsd - dr.ifLargeUsd);
   const maxModelCost = Math.max(...data.byModel.map((m) => m.cost), 1e-9);
+  // Models outside the rows shown here (the API caps byModel; totals are never capped).
+  const MODEL_ROWS = 8;
+  const shownModels = data.byModel.slice(0, MODEL_ROWS);
+  const modelTotal = data.byModelTruncated?.total ?? data.byModel.length;
+  const hiddenModels = Math.max(0, modelTotal - shownModels.length);
+  const hiddenModelUsd = Math.max(0, data.totals.spendUsd - shownModels.reduce((a, m) => a + m.cost, 0));
   const maxUserCost = Math.max(...data.byUser.map((u) => u.cost), 1e-9);
   // Chargeback: request-tag attribution is primary. The email-domain grouping is only a
   // labelled fallback for workspaces whose traffic carries no request tags yet.
@@ -182,7 +189,7 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
           <div className="rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/10">
             <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Spend by model</div>
             <div className="flex flex-col gap-2.5">
-              {data.byModel.slice(0, 8).map((m) => (
+              {shownModels.map((m) => (
                 <div key={m.model}>
                   <div className="mb-1 flex items-center justify-between text-[12px]">
                     <span className="num flex items-center gap-1.5 font-medium text-white/85"><span className="h-2 w-2 rounded-full" style={{ background: TIER_META[m.tier].hex }} />{m.model}</span>
@@ -198,6 +205,9 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
                 </div>
               ))}
             </div>
+            {hiddenModels > 0 && (
+              <p className="num mt-2.5 text-[10.5px] text-white/45">+ {num0(hiddenModels)} more model{hiddenModels === 1 ? '' : 's'} · {usd(hiddenModelUsd)} not shown (included in totals)</p>
+            )}
           </div>
           <div className="rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/10">
             <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Requests by tier</div>
@@ -1006,6 +1016,9 @@ function CodingAgents({ days }: { days: number }) {
                         <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${(d.costUsd / maxD) * 100}%`, background: HARNESS_HEX[d.harness] ?? '#E3B876' }} /></div>
                       </div>
                     ))}
+                    {data?.byDeveloperTruncated && (
+                      <p className="num text-[10.5px] text-white/45">+ {num0(data.byDeveloperTruncated.total - data.byDeveloperTruncated.shown)} more developers · {usd(data.byDeveloperTruncated.hiddenUsd)} not shown (included in totals)</p>
+                    )}
                   </div>
                 )}
               </div>

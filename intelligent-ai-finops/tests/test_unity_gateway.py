@@ -375,6 +375,51 @@ def test_coding_agents_unmatched_external_spend_is_reported_unattributed(monkeyp
     assert out["billedSpend"]["unattributedExternalUsd"] == pytest.approx(5.0)
 
 
+def test_coding_agents_reconcile_over_5000_developers(monkeypatch):
+    """Reviewer repro: 5,001 developers at $1 each. Every attributed dollar must roll up,
+    and attributed + unattributed must equal billed. Also covers a zero-token pair (even
+    split) and an allocation with no usage row at all (orphan)."""
+    n = 5001
+    usage = [{"coding_agent": "claude_code", "surface": "cli", "model": "claude-ext", "requester": f"dev{i}@x.com",
+              "requests": 1, "sessions": 1, "in_tok": 10, "out_tok": 5, "avg_latency_ms": 100} for i in range(n)]
+    usage.append({"coding_agent": "codex", "surface": "cli", "model": "gpt-ext", "requester": "zero@x.com",
+                  "requests": 2, "sessions": 1, "in_tok": 0, "out_tok": 0, "avg_latency_ms": 100})
+    alloc = [{"model_source": "external", "coding_agent": "claude_code", "requester": f"dev{i}@x.com", "usd": 1.0}
+             for i in range(n)]
+    alloc.append({"model_source": "external", "coding_agent": "codex", "requester": "zero@x.com", "usd": 2.0})
+    alloc.append({"model_source": "hosted", "coding_agent": "cursor", "requester": "orphan@x.com", "usd": 3.0})
+    billed_ext, billed_hosted = n + 2.0 + 4.0, 3.0  # $4 external is unmatched -> unattributed
+    totals = [{"model_source": "external", "usd": billed_ext, "dbus": None, "spend_groups": 1},
+              {"model_source": "databricks_hosted", "usd": billed_hosted, "dbus": 1.0, "spend_groups": 1}]
+
+    def run(_wh, sql):
+        s = _squash(sql)
+        if "spend_groups" in s:
+            return totals
+        if "WITH tok AS" in s:
+            return alloc
+        assert "LIMIT" not in s  # the usage scan feeding rollups is never capped
+        return usage
+    monkeypatch.setattr(datasource, "_run", run)
+
+    out = codingagents._compute("wh", 30, None)
+    b = out["billedSpend"]
+    attributed = b["attributedHostedUsd"] + b["attributedExternalUsd"]
+    assert attributed == pytest.approx(n + 2.0 + 3.0)
+    assert out["totals"]["costUsd"] == pytest.approx(attributed) == pytest.approx(b["rolledUpUsd"])
+    assert attributed + b["unattributedHostedUsd"] + b["unattributedExternalUsd"] == pytest.approx(
+        billed_ext + billed_hosted)
+    assert b["unattributedExternalUsd"] == pytest.approx(4.0) and b["unattributedHostedUsd"] == 0
+    assert out["totals"]["codingDevelopers"] == n + 2  # + zero-token dev + orphan dev
+    assert out["totals"]["codingCostUsd"] == pytest.approx(attributed)
+    assert len(out["byDeveloper"]) == codingagents.DEVELOPER_DISPLAY_LIMIT
+    tr = out["byDeveloperTruncated"]
+    assert tr["total"] == n + 2
+    assert tr["hiddenUsd"] == pytest.approx(attributed - sum(d["costUsd"] for d in out["byDeveloper"]))
+    harness = {h["harness"]: h["costUsd"] for h in out["byHarness"]}
+    assert harness["Codex"] == pytest.approx(2.0) and harness["Cursor"] == pytest.approx(3.0)
+
+
 def test_coding_agents_estimate_mode_marks_external_unsupported(monkeypatch):
     monkeypatch.setattr(datasource, "_run", _coding_runner([], [], billing_ok=False))
     out = codingagents._compute("wh", 30, 0.07)
