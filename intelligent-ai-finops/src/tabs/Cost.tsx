@@ -43,7 +43,7 @@ export interface CostOverview {
   source: string; costSource?: string; windowDays: number;
   totals: { spendUsd: number | null; requests: number; unpriced?: boolean };
   byModel: { model: string; tier: Tier; cost: number | null; count: number; avgLatencyMs: number; p50LatencyMs?: number; p95LatencyMs?: number }[];
-  byModelTruncated?: { shown: number; total: number; hiddenUsd: number; billedSpendGroups: number | null } | null;
+  byModelTruncated?: { shown: number; total: number; hiddenUsd: number | null; billedSpendGroups: number | null } | null;
   byTier: { tier: Tier; cost: number | null; count: number }[];
   byUser: { user: string; group: string; costSource?: string; cost: number | null; count: number }[];
   byGroup: { group: string; costSource?: string; cost: number | null; count: number }[];

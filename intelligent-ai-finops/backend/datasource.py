@@ -527,7 +527,8 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         "byModelTruncated": {
             "shown": min(len(by_model_sorted), BY_MODEL_DISPLAY_LIMIT),
             "total": len(by_model_sorted),
-            "hiddenUsd": sum(x["cost"] or 0 for x in by_model_sorted[BY_MODEL_DISPLAY_LIMIT:]),
+            "hiddenUsd": None if any(x["cost"] is None for x in by_model_sorted[BY_MODEL_DISPLAY_LIMIT:])
+            else sum(x["cost"] for x in by_model_sorted[BY_MODEL_DISPLAY_LIMIT:]),
             "billedSpendGroups": spend_groups if billed else None,
         } if len(by_model_sorted) > BY_MODEL_DISPLAY_LIMIT else None,
         "byTier": [{"tier": t, **v} for t, v in by_tier.items()],

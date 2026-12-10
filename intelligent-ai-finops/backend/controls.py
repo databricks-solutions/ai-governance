@@ -21,8 +21,10 @@ def _stricter(key, old, new):
     if key == "fallback":
         if not merged.get("enabled", True):
             return True
-        return (old.get("enabled", True)
-                and set(merged.get("order", [])) <= set(old.get("order", [])))
+        old_order = old.get("order") or []
+        new_order = merged.get("order") or []
+        return (old.get("enabled", True) and
+                (not old_order or bool(new_order) and set(new_order) <= set(old_order)))
     if not old.get("enabled"):
         return True
     if not merged.get("enabled"):

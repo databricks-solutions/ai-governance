@@ -262,6 +262,7 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
         "byDeveloper": by_developer[:DEVELOPER_DISPLAY_LIMIT],
         "byDeveloperTruncated": {
             "shown": DEVELOPER_DISPLAY_LIMIT, "total": len(by_developer),
-            "hiddenUsd": sum(d["costUsd"] for d in by_developer[DEVELOPER_DISPLAY_LIMIT:]),
+            "hiddenUsd": None if any(d["costUsd"] is None for d in by_developer[DEVELOPER_DISPLAY_LIMIT:])
+            else sum(d["costUsd"] for d in by_developer[DEVELOPER_DISPLAY_LIMIT:]),
         } if len(by_developer) > DEVELOPER_DISPLAY_LIMIT else None,
     }

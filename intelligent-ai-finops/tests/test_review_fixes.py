@@ -28,7 +28,7 @@ def offline(monkeypatch):
     monkeypatch.setattr(lakebase, "get", lambda *args, **kwargs: None)
     monkeypatch.setattr(lakebase, "put", lambda *args, **kwargs: False)
     monkeypatch.setattr(lakebase, "with_conn", lambda *args, **kwargs: None)
-    monkeypatch.setattr(models, "available_registry", lambda candidates: candidates)
+    monkeypatch.setattr(models, "availability", lambda candidates: (candidates, models.AVAIL_SKIPPED))
     monkeypatch.setattr(semcache, "embed", lambda text: [1.0, 0.0])
     monkeypatch.setattr(models, "live_chat", lambda *args, **kwargs: {
         "answer": "safe", "input_tokens": 100, "output_tokens": 50, "latency_ms": 1})
@@ -257,3 +257,30 @@ def test_requester_cost_rows_label_billed_vs_estimated(monkeypatch):
     assert rows["billed@example.com"]["cost"] == 10
     assert rows["estimated@example.com"]["costSource"] == "estimated"
     assert rows["estimated@example.com"]["cost"] == pytest.approx(datasource._cost_usd(model.id, 1000, 500, 0.07))
+
+
+def test_empty_fallback_order_cannot_expand_saved_chain():
+    with pytest.raises(ValueError, match="cannot loosen"):
+        controls.policy({"fallback": {"enabled": True, "order": ["model-a"]}},
+                        {"fallback": {"order": []}})
+
+
+def test_mtd_cache_changes_at_utc_month_boundary(monkeypatch):
+    from datetime import datetime, timezone
+    dates = [datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc)]
+    class Clock:
+        @staticmethod
+        def now(tz):
+            assert tz == timezone.utc
+            return dates[0]
+    monkeypatch.setattr(costcache, "datetime", Clock)
+    monkeypatch.setattr(costcache, "load_config", lambda: {"demoMode": False, "dataSource": "system_tables", "warehouseId": "w"})
+    calls = []
+    def query(*args):
+        calls.append(args)
+        return [{"usd": 10 if len(calls) == 1 else 0}]
+    monkeypatch.setattr(datasource, "_run", query)
+    assert costcache.spend_month_to_date() == 10
+    dates[0] = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    assert costcache.spend_month_to_date() == 0
+    assert len(calls) == 2

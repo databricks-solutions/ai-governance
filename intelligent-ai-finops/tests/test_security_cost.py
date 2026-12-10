@@ -24,7 +24,7 @@ from backend.main import app
 def offline(monkeypatch):
     monkeypatch.setattr(semcache.lakebase, "with_conn", lambda fn: None)
     monkeypatch.setattr(proxy, "_saved_policy", dict)
-    monkeypatch.setattr(models, "available_registry", lambda candidates: candidates)
+    monkeypatch.setattr(models, "availability", lambda candidates: (candidates, models.AVAIL_SKIPPED))
     monkeypatch.setattr(semcache, "embed", lambda text: [1.0, 0.0])
     monkeypatch.setattr(proxy, "load_config", lambda: {"demoMode": False})
     monkeypatch.setattr(models, "live_chat", lambda *a, **kw: {
