@@ -2,11 +2,18 @@
 
 A caller points their OpenAI SDK at `<app>/v1/chat/completions` with
 `model="finops-auto"`; this module classifies the prompt, routes it to the
-CHEAPEST candidate model that clears the quality bar, enforces app-layer
-guardrails + rate limits, compresses the request, serves it via Model Serving
-with a fallback chain, and returns a normal OpenAI completion plus an `x_finops`
-receipt (routed model, cost, savings). Passing a real serving-endpoint id as
-`model` instead governs + passes the call through to that one endpoint.
+CHEAPEST candidate model service that clears the quality bar, applies app-layer
+guardrails, compresses the request, serves it through a Unity Gateway model service
+(`/ai-gateway/mlflow/v1/chat/completions`, request tags carry the routing decision),
+and returns a normal OpenAI completion plus an `x_finops` receipt (routed model, cost
+estimate, savings). Passing a model-service name (`system.ai.<model>` or
+`<catalog>.<schema>.<service>`) as `model` instead governs + passes the call through
+to that one service.
+
+Rate limits and fallbacks are enforced by Unity Gateway on the model service (the
+source of truth). The app-side rate limiter and fallback chain only run in demo mode
+or when explicitly opted into (FINOPS_APP_RATE_LIMIT / FINOPS_APP_FALLBACK), and the
+receipt labels them as app-side fallbacks.
 
 This is the productized form of gateway.run: it reuses the SAME classifier,
 policy resolver, guardrail scanner, rate limiter, compressor and fallback logic,
@@ -21,10 +28,11 @@ import uuid
 from . import compare, compress, gateway, models, routing
 from . import guardrails as _guard
 from . import semcache as _sem
+from . import unitygateway as ug
 from .appconfig import load_config
 
 # Virtual model ids that mean "let the router pick". Anything else is treated as
-# a real endpoint id to govern + pass through.
+# a model-service name to govern + pass through.
 AUTO_IDS = {"finops-auto", "finops-router", "auto", "router"}
 
 _RANK = gateway._RANK
@@ -139,17 +147,22 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         try:
             candidates = [models.by_id(requested_model)]
         except KeyError:
-            raise ProxyError(404, f"Unknown model '{requested_model}'. Use a registered serving "
-                                  f"endpoint id or 'finops-auto' to let the router pick.", "unknown_model")
+            raise ProxyError(404, f"Unknown model '{requested_model}'. Use a registered model-service "
+                                  f"name (e.g. system.ai.gpt-oss-20b) or 'finops-auto' to let the router "
+                                  f"pick.", "unknown_model")
     else:
         candidates = []
         for mid in pol["models"] or []:
             try:
-                candidates.append(models.by_id(mid))
+                m = models.by_id(mid)
             except KeyError:
                 continue
+            if m not in candidates:
+                candidates.append(m)
         if not candidates:
             candidates = models.registry()
+        # Intersect with the model services this workspace actually exposes.
+        candidates = models.available_registry(candidates)
 
     # ---- Prompt text (last user turn, plus everything for classification) ----
     user_turns = [m for m in messages if m.get("role") == "user"]
@@ -158,15 +171,19 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         raise ProxyError(400, "No user message content to route.", "empty_prompt")
 
     # ---- App-layer governance (enforced by the gateway itself) -----------
-    # 1) Rate limit (per user / minute) - in-process sliding window.
+    # 1) Rate limit. Authoritative: the model service's Unity Gateway rate limits (a 429
+    # from the gateway is passed through below). The in-process window is the labelled
+    # app-side fallback (demo, or live with FINOPS_APP_RATE_LIMIT=true).
     rl = pol.get("rateLimit") or {}
-    if rl.get("enabled"):
+    if rl.get("enabled") and gateway.app_rate_limit_enabled(demo):
         per_min = max(1, int(rl.get("perMin") or 60))
         allowed, count = gateway._rate_check(who, per_min)
         if not allowed:
             raise ProxyError(429, f"Rate limit reached: {per_min} requests/minute for '{who}'. "
-                                  f"Refused by the gateway before any model was called.", "rate_limited",
-                             {"rateLimit": {"perMin": per_min, "countInWindow": count}})
+                                  f"Refused by the app-side pre-check before any model was called.",
+                             "rate_limited",
+                             {"rateLimit": {"perMin": per_min, "countInWindow": count,
+                                            "enforcedBy": "app (fallback)"}})
     # 2) Guardrails (PII + keyword): block, or mask the matches and proceed.
     guard_note = None
     gr = pol.get("guardrails") or {}
@@ -272,12 +289,23 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         # REAL last-30-day spend from the cached system-tables overview.
         cx_override = bud.get("consumedPct")
         simulated = isinstance(cx_override, (int, float)) and not isinstance(cx_override, bool)
+        spend_source = "simulated"
         if simulated:
             consumed_pct = max(0.0, min(100.0, float(cx_override)))
             mtd = cap * consumed_pct / 100.0
         else:
-            mtd = costcache.spend_last_30d()
-            consumed_pct = (min(100.0, mtd / cap * 100) if cap > 0 else 0.0) if mtd is not None else None
+            # Prefer the Unity Gateway Budget Spend Status API (the hard-cap budget's own
+            # view of spend); else the 30-day billed spend from system tables.
+            from . import budgets
+            st = budgets.spend_status()
+            if st:
+                consumed_pct = max(0.0, min(100.0, st["consumedPct"]))
+                mtd = cap * consumed_pct / 100.0
+                spend_source = st["source"]
+            else:
+                mtd = costcache.spend_last_30d()
+                consumed_pct = (min(100.0, mtd / cap * 100) if cap > 0 else 0.0) if mtd is not None else None
+                spend_source = "system-tables-30d"
         if consumed_pct is not None:
             action, note = gateway._budget_ceiling(
                 consumed_pct, bud.get("downgradeAtPct"), bud.get("openOnlyAtPct"),
@@ -287,11 +315,15 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
                                       f"({consumed_pct:.0f}%). Request refused - no model called.",
                                  "budget_block",
                                  {"budget": {"mtdUsd": round(mtd, 2), "capUsd": cap,
-                                             "consumedPct": round(consumed_pct, 1), "action": "block", "note": note}})
+                                             "consumedPct": round(consumed_pct, 1), "action": "block", "note": note,
+                                             "spendSource": spend_source, "enforcedBy": "app"}})
             if action in _RANK:
                 ceiling_rank = _RANK[action]
             budget_info = {"mtdUsd": round(mtd, 2), "capUsd": cap, "consumedPct": round(consumed_pct, 1),
-                           "ceiling": action, "note": note}
+                           "ceiling": action, "note": note, "spendSource": spend_source,
+                           # Tier downgrades are app-enforced; the Unity Gateway budget (if
+                           # configured) is the hard cap and never downgrades.
+                           "enforcedBy": "app"}
 
     # ---- Select the cheapest candidate that clears the bar (under any cap) -----
     def _cheapest(ms: list[models.Model]) -> models.Model:
@@ -329,10 +361,13 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     if opt_on:
         send_messages = [{"role": "system", "content": _shape_directive(opt_words)}] + send_messages
 
-    # ---- Fallback chain (routed model first, then the admin's order) -----
+    # ---- Fallback: Unity Gateway model-service fallback destinations are the source of
+    # truth. The ordered chain here is the labelled app-side fallback (demo, or live with
+    # FINOPS_APP_FALLBACK=true).
     by_id = {m.id: m for m in candidates}
     fb_cfg = pol.get("fallback") or {}
-    fb_on = bool(fb_cfg.get("enabled")) and is_auto
+    fb_requested = bool(fb_cfg.get("enabled")) and is_auto
+    fb_on = fb_requested and gateway.app_fallback_enabled(demo)
     fb_order = [i for i in (fb_cfg.get("order") or []) if i in by_id] if fb_on else []
     if fb_on and not fb_order:
         fb_order = [m.id for m in candidates]
@@ -358,10 +393,15 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         served_ok = False
         answer = ""
         in_tok = out_tok = latency = 0
+        decision = "auto" if is_auto else "passthrough"
         for idx, cand in enumerate(chain):
+            tags = {"routing": "app-fallback" if idx else decision,
+                    "required_tier": base_req, "complexity": cx}
+            if budget_info and budget_info.get("ceiling"):
+                tags["budget_ceiling"] = budget_info["ceiling"]
             try:
                 live = models.live_chat(cand, send_messages, max_tokens=ans_max, temperature=temperature,
-                                        continue_on_length=not opt_on)
+                                        continue_on_length=not opt_on, tags=tags)
                 answer = live["answer"] or "(no answer returned)"
                 in_tok, out_tok, latency = live["input_tokens"], live["output_tokens"], live["latency_ms"]
                 served = cand
@@ -370,11 +410,17 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
                     fb_from = chosen.short
                 served_ok = True
                 break
+            except models.GatewayRateLimited as e:
+                # The model service's own limit refused the call: authoritative, so surface
+                # it as a 429 instead of trying another model around it.
+                raise ProxyError(429, str(e), "rate_limited",
+                                 {"rateLimit": {"enforcedBy": "unity-gateway"},
+                                  "routedTo": {"id": cand.id, "short": cand.short}})
             except Exception as e:  # noqa: BLE001 - try the next model in the chain
                 last_err = e
                 continue
         if not served_ok:
-            raise ProxyError(502, f"All candidate endpoints failed. Last error: {str(last_err)[:180]}",
+            raise ProxyError(502, f"All candidate model services failed. Last error: {str(last_err)[:180]}",
                              "upstream_error", {"routedTo": {"id": chosen.id, "short": chosen.short}})
 
     # ---- Cost / savings (vs the priciest candidate that was on the table) ----
@@ -407,11 +453,13 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         "guardrail": guard_note,
         "compression": comp,
         "fallback": {
-            "enabled": fb_on,
+            "enabled": fb_requested,
+            "enforcedBy": "app (fallback)" if fb_on else "unity-gateway",
             "armed": [m.short for m in chain] if fb_on and len(chain) > 1 else [],
             "fired": fb_fired,
             "from": fb_from,
-        } if fb_on else None,
+        } if fb_requested else None,
+        "inferencePath": "legacy-serving-endpoints" if ug.legacy_mode() else "unity-gateway",
         "budget": budget_info,
         "optimization": {
             "enabled": True, "mode": "shape", "targetWords": opt_words,

@@ -5,10 +5,11 @@ import type { Tier } from '../api/types';
 
 // Tab - Architecture ("How it works"). A generic request flow that works for ANY
 // caller: multiple client types (a Databricks App, an external AI agent, an
-// automation/service, a notebook or job) all hit ONE governed endpoint - the
-// Unity Gateway - which applies every policy (auth, rate limits, guardrails,
-// routing, budgets, traces, inference tables, usage) and routes to the cheapest
-// model tier that clears the bar; the answer returns to the same caller. Packets
+// automation/service, a notebook or job) call the FinOps router, which picks the
+// cheapest model tier that clears the bar (app-enforced: complexity routing, budget
+// tiering, semantic cache) and sends the call to a Unity Gateway model service, where
+// Unity Gateway enforces auth (UC EXECUTE), rate limits, fallbacks, budgets (alert /
+// block), usage tracking and inference tables. The answer returns to the same caller. Packets
 // travel the edges so it reads as live; the lane the last request landed on is
 // highlighted.
 
@@ -22,18 +23,21 @@ const W = 1460, H = 660;
 const GX0 = 380, GX1 = 820, GY0 = 60, GY1 = 600;
 const GCX = (GX0 + GX1) / 2, GCY = (GY0 + GY1) / 2;
 
-// The capabilities the Gateway applies to every request (bulleted in the box).
-const GATEWAY_FEATURES = [
-  'Authentication',
-  'Rate limiting - per user · group · SP',
-  'AI guardrails - PII, content safety, topics',
-  'Complexity routing - score → cheapest tier',
-  'Budgets routing - cap the tier as spend rises',
-  'Fallbacks & retries',
-  'Traces (MLflow)',
-  'Inference tables - request & response',
-  'Usage & cost metrics',
+// The controls applied to every request (bulleted in the box), each labelled with
+// who enforces it: Unity Gateway on the model service ('ug') or the FinOps router app
+// ('app'). Unity Gateway budgets alert or block; only the app downgrades tiers.
+const GATEWAY_FEATURES: { text: string; by: 'ug' | 'app' }[] = [
+  { text: 'Auth - Unity Catalog EXECUTE grants', by: 'ug' },
+  { text: 'Rate limits - per user · group · SP', by: 'ug' },
+  { text: 'Fallbacks - model-service destinations', by: 'ug' },
+  { text: 'Budgets - alert / block (hard cap)', by: 'ug' },
+  { text: 'Usage tracking · inference tables', by: 'ug' },
+  { text: 'Guardrails - service policies (Beta)', by: 'ug' },
+  { text: 'Complexity routing - cheapest tier', by: 'app' },
+  { text: 'Budget tiering - downgrade before block', by: 'app' },
+  { text: 'Semantic cache · PII scan · compression', by: 'app' },
 ];
+const BY_FILL = { ug: 'var(--lava)', app: 'var(--amber)' } as const;
 
 interface Box { id: string; cx: number; cy: number; w: number; h: number; lab: string; sub: string; accent?: string }
 interface Edge { x1: number; y1: number; x2: number; y2: number; mode: 'stream' | 'route' }
@@ -134,11 +138,13 @@ export function Architecture() {
       <div className="relative flex flex-col gap-[18px]">
         <div>
           <div className="mb-2 font-body text-[11px] font-semibold uppercase tracking-[.22em] text-lava">Architecture</div>
-          <h2 className="font-display text-[clamp(20px,2.4vw,28px)] font-bold tracking-[-.02em] text-white">One governed endpoint for every caller</h2>
+          <h2 className="font-display text-[clamp(20px,2.4vw,28px)] font-bold tracking-[-.02em] text-white">A FinOps router built on Unity Gateway</h2>
           <p className="mt-2 max-w-[90ch] text-[13px] text-white/65">
-            Any client - a Databricks App, an AI agent, an automation, a notebook - calls the <span className="font-semibold text-white">same Unity Gateway endpoint</span>.
-            The gateway applies every policy (auth, rate limits, guardrails, budgets, tracing, inference tables, usage) and routes each request to the
-            cheapest model that clears your quality bar. The answer returns to the caller that invoked it.
+            Any client - a Databricks App, an AI agent, an automation, a notebook - calls the <span className="font-semibold text-white">same router endpoint</span>.
+            The <span className="font-semibold text-[#E3B876]">app</span> picks the cheapest model that clears your quality bar (complexity routing, budget tiering
+            that downgrades before anything blocks, semantic cache) and sends the call to a <span className="font-semibold text-white">Unity Gateway model service</span>.
+            <span className="font-semibold text-lava"> Unity Gateway</span> enforces auth (Unity Catalog EXECUTE), rate limits, fallbacks, budgets (alert / block - it never
+            downgrades), usage tracking and inference tables. The answer returns to the caller that invoked it.
           </p>
         </div>
 
@@ -180,15 +186,15 @@ export function Architecture() {
 
             {/* Gateway centerpiece - title + bulleted capabilities */}
             <rect x={GX0} y={GY0} width={GX1 - GX0} height={GY1 - GY0} rx={14} fill="#2A140E" stroke="var(--lava)" strokeWidth={2.4} />
-            <text x={GCX} y={GY0 + 34} textAnchor="middle" fontSize={19} fontWeight={800} fill="#ffffff">Unity Gateway</text>
-            <text x={GCX} y={GY0 + 55} textAnchor="middle" fontSize={11.5} fontWeight={600} fill="rgba(255,255,255,0.6)">one governed endpoint · every request, every model</text>
+            <text x={GCX} y={GY0 + 34} textAnchor="middle" fontSize={19} fontWeight={800} fill="#ffffff">FinOps router → Unity Gateway</text>
+            <text x={GCX} y={GY0 + 55} textAnchor="middle" fontSize={11.5} fontWeight={600} fill="rgba(255,255,255,0.6)">app routing on top of governed model services</text>
             <line x1={GX0 + 20} y1={GY0 + 72} x2={GX1 - 20} y2={GY0 + 72} stroke="rgba(255,255,255,0.14)" />
             {GATEWAY_FEATURES.map((f, i) => {
               const y = GY0 + 100 + i * 44;
               return (
                 <g key={i}>
-                  <circle cx={GX0 + 30} cy={y - 4} r={3} fill="var(--lava)" />
-                  <text x={GX0 + 44} y={y} fontSize={13.5} fontWeight={600} fill="rgba(255,255,255,0.86)">{f}</text>
+                  <circle cx={GX0 + 30} cy={y - 4} r={3} fill={BY_FILL[f.by]} />
+                  <text x={GX0 + 44} y={y} fontSize={13.5} fontWeight={600} fill="rgba(255,255,255,0.86)">{f.text}</text>
                 </g>
               );
             })}
@@ -203,7 +209,8 @@ export function Architecture() {
         {/* Legend */}
         <div className="flex flex-wrap items-center gap-5 text-[11px] text-white/65">
           <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-white/50" /> request / response stream</span>
-          <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-lava" /> routing decision</span>
+          <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-lava" /> routing decision · enforced by Unity Gateway</span>
+          <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-amber" /> app-enforced (FinOps router)</span>
           <span className="flex items-center gap-1.5"><span className="h-2.5 w-[3px] rounded-[2px] bg-moss" /> Small</span>
           <span className="flex items-center gap-1.5"><span className="h-2.5 w-[3px] rounded-[2px] bg-amber" /> Medium</span>
           <span className="flex items-center gap-1.5"><span className="h-2.5 w-[3px] rounded-[2px] bg-plum" /> Complex</span>

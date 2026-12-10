@@ -1,16 +1,22 @@
 """Model registry + invocation.
 
-Registry (id, short, tier, prices) is loaded from config/models.yaml - never
-hardcoded (§4). Demo timing/quality characteristics per model live here (they are
-demo-only, not part of the price rate card). Live invocation goes through
-Databricks Model Serving; demo mode synthesises realistic numbers so the app
-works on venue wifi (§7).
+Registry (model-service name, short, tier, prices, lifecycle) is loaded from
+config/models.yaml - never hardcoded (§4). `id` is a Unity Catalog model-service name
+(`system.ai.<model>` or `<catalog>.<schema>.<service>`). Retired models are dropped at
+load time, and routing candidates are intersected with the model services the app can
+actually discover (see `available_registry`). Demo timing/quality characteristics per
+model live here (demo-only, not part of the rate card). Live invocation goes through
+Unity Gateway (`/ai-gateway/mlflow/v1/chat/completions`, see unitygateway.py) with
+request tags on every call; demo mode synthesises realistic numbers so the app works
+on venue wifi (§7).
 """
 from __future__ import annotations
 
+import datetime as _dt
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from . import unitygateway as ug
 from .appconfig import load_config
 
 # Per-tier demo characteristics: (latency_ms_lo, hi), (judge_lo, hi), words/min.
@@ -27,11 +33,33 @@ TIER_ORDER = ["frontier", "large-oss", "small-oss"]
 
 @dataclass(frozen=True)
 class Model:
-    id: str
+    id: str                # UC model-service name, e.g. system.ai.gpt-oss-20b
     short: str
     tier: str
-    dbu_in_per_1m: float   # official FMAPI DBU rate card (input, per 1M tokens)
-    dbu_out_per_1m: float  # official FMAPI DBU rate card (output, per 1M tokens)
+    dbu_in_per_1m: float   # published FMAPI DBU rate card (input, per 1M tokens) - estimates only
+    dbu_out_per_1m: float  # published FMAPI DBU rate card (output, per 1M tokens) - estimates only
+    price_source: str = ""
+    lifecycle: dict = field(default_factory=dict, compare=False, hash=False)
+    legacy_endpoint: str | None = None  # only for the opt-in legacy serving-endpoint adapter
+
+    @property
+    def status(self) -> str:
+        return (self.lifecycle or {}).get("status", "active")
+
+    @property
+    def retires(self) -> str | None:
+        r = (self.lifecycle or {}).get("retires")
+        return str(r) if r else None
+
+    def is_retired(self, today: _dt.date | None = None) -> bool:
+        if self.status == "retired":
+            return True
+        if self.retires:
+            try:
+                return _dt.date.fromisoformat(self.retires) <= (today or _dt.date.today())
+            except ValueError:
+                return False
+        return False
 
     def _d2u(self) -> float:
         return load_config()["dbuToUsd"]  # $ per DBU (real list/negotiated rate)
@@ -97,30 +125,76 @@ def router_overhead_usd(prompt: str | None, include_optimizer: bool = False,
     return cost, r.short
 
 
+_FIELDS = {"id", "short", "tier", "dbu_in_per_1m", "dbu_out_per_1m", "price_source",
+           "lifecycle", "legacy_endpoint"}
+
+
+def load_models(entries: list[dict], today: _dt.date | None = None) -> list[Model]:
+    """Build Model objects from registry entries, dropping retired models (status
+    `retired` or a `retires` date on/before today) and unknown keys."""
+    out = []
+    for e in entries or []:
+        m = Model(**{k: v for k, v in e.items() if k in _FIELDS})
+        if not m.is_retired(today):
+            out.append(m)
+    return out
+
+
 def registry() -> list[Model]:
-    """Curated models from config/models.yaml - every one carries a real
-    published FMAPI DBU rate card (no illustrative prices, no auto-discovery of
-    unpriced endpoints)."""
-    return [Model(**m) for m in load_config()["models"]]
+    """Curated, non-retired models from config/models.yaml. Every one carries a
+    published FMAPI DBU rate card (used for routing estimates only)."""
+    return load_models(load_config()["models"])
+
+
+def available_registry(models: list[Model] | None = None) -> list[Model]:
+    """Registry intersected with the model services the app can discover in this
+    workspace. Demo mode, the legacy adapter, and a failed discovery all return the
+    registry unfiltered (never an empty candidate set because of an outage)."""
+    ms = list(models if models is not None else registry())
+    cfg = load_config()
+    if cfg.get("demoMode") or ug.legacy_mode():
+        return ms
+    avail = ug.available_services()
+    if not avail:
+        return ms
+    present = [m for m in ms if m.id in avail]
+    return present or ms
 
 
 def registry_dicts() -> list[dict]:
-    """Serialised registry for /api/config - DBU rates plus the computed $/1M."""
-    d2u = load_config()["dbuToUsd"]
+    """Serialised registry for /api/config - DBU rates, the computed $/1M estimate,
+    and lifecycle/price-source metadata."""
+    cfg = load_config()
+    d2u = cfg["dbuToUsd"]
+    sources = cfg.get("priceSources") or {}
     return [
         {
             "id": m.id, "short": m.short, "tier": m.tier,
             "dbu_in_per_1m": m.dbu_in_per_1m, "dbu_out_per_1m": m.dbu_out_per_1m,
             "price_in_per_1m": round(m.dbu_in_per_1m * d2u, 4),
             "price_out_per_1m": round(m.dbu_out_per_1m * d2u, 4),
+            "price_source": m.price_source,
+            "price_source_label": sources.get(m.price_source, m.price_source),
+            "lifecycle": {"status": m.status, "retires": m.retires},
         }
         for m in registry()
     ]
 
 
+def canonical_id(model_id: str) -> str:
+    """Map a legacy serving-endpoint id (`databricks-gpt-oss-20b`) to its Unity Gateway
+    model service (`system.ai.gpt-oss-20b`), so router policies saved before the
+    migration still resolve. Anything else is returned unchanged."""
+    mid = (model_id or "").strip()
+    if mid.startswith("databricks-"):
+        return "system.ai." + mid[len("databricks-"):]
+    return mid
+
+
 def by_id(model_id: str) -> Model:
+    mid = canonical_id(model_id)
     for m in registry():
-        if m.id == model_id:
+        if m.id == mid:
             return m
     raise KeyError(model_id)
 
@@ -149,11 +223,16 @@ def demo_judge(m: Model) -> float:
 
 
 class GuardrailBlocked(Exception):
-    """Raised when a legacy per-endpoint Unity Gateway INPUT guardrail (safety/PII)
+    """Raised when a gateway INPUT guardrail / service policy (safety/PII)
     rejects the prompt before the model runs (HTTP 400, finishReason=
     input_guardrail_triggered). Not retryable and not our bug - surfaced to the UI
     as a clear per-lane reason (often a false positive) instead of a generic error,
     so one guarded endpoint never turns into an endless retry loop."""
+
+
+class GatewayRateLimited(Exception):
+    """HTTP 429 from Unity Gateway: the model service's rate limit refused the call.
+    Not retried by the app - the gateway's limit is authoritative."""
 
 
 # ---- live invocation ----------------------------------------------------
@@ -220,10 +299,11 @@ def _reasoning_suppression(model_id: str) -> dict:
 
 
 def live_query(m: Model, prompt: str, max_tokens: int = _MAX_TOKENS, system: str | None = None,
-               temperature: float | None = None) -> dict:
-    """Call a real serving endpoint. Returns answer + token usage + latency.
+               temperature: float | None = None, tags: dict | None = None) -> dict:
+    """Call a real Unity Gateway model service. Returns answer + token usage + latency.
 
-    Posts directly to the endpoint's /invocations so we can pass the per-family
+    Posts to /ai-gateway/mlflow/v1/chat/completions (model = the service name) with the
+    request-tag header, so we can pass the per-family
     reasoning-suppression field (see _reasoning_suppression) - without it a
     reasoning model (opus-5, gpt-oss, the opus judge) burns the entire token
     budget thinking and returns no answer. `system` prepends a system message
@@ -244,11 +324,12 @@ def live_query(m: Model, prompt: str, max_tokens: int = _MAX_TOKENS, system: str
     together, up to a few rounds. With a generous budget this almost never fires,
     but it guarantees the final parts (recommendation, risks) are never lost."""
     convo = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-    return _run_chat(m, convo, max_tokens, temperature)
+    return _run_chat(m, convo, max_tokens, temperature, tags=tags)
 
 
 def live_chat(m: Model, messages: list[dict], max_tokens: int = _MAX_TOKENS,
-              temperature: float | None = None, continue_on_length: bool = True) -> dict:
+              temperature: float | None = None, continue_on_length: bool = True,
+              tags: dict | None = None) -> dict:
     """Proxy path: serve a full OpenAI-style `messages` array (multi-turn, with an
     optional system message) rather than a single prompt string. Reuses the exact
     same reasoning-suppression + 400-retry + length-continuation machinery as
@@ -256,13 +337,22 @@ def live_chat(m: Model, messages: list[dict], max_tokens: int = _MAX_TOKENS,
     proxy behaves identically to a Compare lane. Returns answer + token usage +
     latency + cost. `continue_on_length=False` disables the continuation rounds so a
     deliberate output cap (output-shaping) actually bites instead of being 3x'd."""
-    return _run_chat(m, list(messages), max_tokens, temperature, continue_on_length)
+    return _run_chat(m, list(messages), max_tokens, temperature, continue_on_length, tags=tags)
+
+
+def call_tags(m: Model, tags: dict | None = None) -> dict:
+    """Request tags for one call to `m`: app/project defaults, the model's tier, and a
+    `routing` decision (defaults to `direct` when the caller didn't route)."""
+    t = {"tier": m.tier, "routing": "direct"}
+    t.update({k: v for k, v in (tags or {}).items() if v is not None})
+    return ug.request_tags(**t)
 
 
 def _run_chat(m: Model, convo: list[dict], max_tokens: int, temperature: float | None,
-              continue_on_length: bool = True) -> dict:
+              continue_on_length: bool = True, tags: dict | None = None) -> dict:
     """Shared serving core for live_query (prompt) and live_chat (messages): POST to
-    the endpoint's /invocations with per-family reasoning suppression, retry once
+    the Unity Gateway chat path (model = service name, request tags in the header) with
+    per-family reasoning suppression, retry once
     without an optional knob a family rejects (400), and continue a length-truncated
     answer across a few rounds. Single source of truth for how a real model call is
     made, so both the Compare path and the proxy path stay consistent."""
@@ -274,11 +364,13 @@ def _run_chat(m: Model, convo: list[dict], max_tokens: int, temperature: float |
     w = WorkspaceClient()
     host = w.config.host.rstrip("/")
     auth = w.config.authenticate()  # {"Authorization": "Bearer <token>"}
-    url = f"{host}/serving-endpoints/{m.id}/invocations"
+    req_tags = call_tags(m, tags)
     reasoning = _reasoning_suppression(m.id)
 
-    # Transient statuses worth a retry (endpoint briefly overloaded / cold / gateway hiccup).
-    _TRANSIENT = {429, 500, 502, 503, 504}
+    # Transient statuses worth a retry (service briefly overloaded / cold / gateway hiccup).
+    # 429 is NOT retried: on Unity Gateway it is the model service's own rate limit (the
+    # source of truth), so it is surfaced to the caller as GatewayRateLimited instead.
+    _TRANSIENT = {500, 502, 503, 504}
 
     def _post(body: dict):
         """POST with a generous timeout + transient retry so a slow (long multi-part
@@ -287,9 +379,11 @@ def _run_chat(m: Model, convo: list[dict], max_tokens: int, temperature: float |
         blip. Non-transient statuses (incl. 400) return immediately for the caller's
         knob-drop / guardrail handling."""
         last_exc = None
+        url, headers, payload = ug.build_request(host, auth, m.id, body, req_tags,
+                                                 legacy_endpoint=m.legacy_endpoint)
         for attempt in range(3):  # 1 try + 2 retries
             try:
-                r = requests.post(url, headers=auth, json=body, timeout=240)
+                r = requests.post(url, headers=headers, json=payload, timeout=240)
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
                 last_exc = e
                 if attempt < 2:
@@ -328,10 +422,14 @@ def _run_chat(m: Model, convo: list[dict], max_tokens: int, temperature: float |
         low = resp.text.lower()
         if resp.status_code == 400 and ("input_guardrail" in low or "guardrail" in low):
             raise GuardrailBlocked(
-                f"{m.short}: the prompt was blocked by this endpoint's safety/PII guardrail before "
-                f"the model ran (input flagged - often a false positive). Pick another model, or "
-                f"remove the guardrail on this endpoint."
+                f"{m.short}: the prompt was blocked by a safety/PII guardrail before the model ran "
+                f"(input flagged - often a false positive). Pick another model, or review the "
+                f"guardrail / service policy on this model service."
             )
+        if resp.status_code == 429:
+            raise GatewayRateLimited(
+                f"{m.short}: Unity Gateway rate limit on model service {m.id} (HTTP 429). "
+                f"Limits are configured on the model service (config.rate_limits).")
         resp.raise_for_status()
         return resp.json()
 

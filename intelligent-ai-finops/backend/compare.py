@@ -37,7 +37,7 @@ _SAMPLE_STRUCTURED = (
     "Key steps:\n"
     "1. Classify the prompt's complexity.\n"
     "2. Match it to the cheapest tier that clears the quality bar.\n"
-    "3. Serve via Model Serving and log the receipt to an inference table.\n\n"
+    "3. Serve via a Unity Gateway model service and log the receipt to an inference table.\n\n"
     "Result: cost, latency, and the policy that fired are all queryable from "
     "Unity Catalog with no extra instrumentation. Main risk: a mis-classified "
     "prompt is served too cheaply - the LLM-as-judge guardrail catches it."
@@ -193,7 +193,8 @@ def stream_lane(model_id: str, prompt: str, demo: bool = True,
 
         def _work():
             try:
-                box["live"] = models.live_query(m, prompt, max_tokens=_ANSWER_MAX_TOKENS, system=_ANSWER_SYSTEM, temperature=0.0)
+                box["live"] = models.live_query(m, prompt, max_tokens=_ANSWER_MAX_TOKENS, system=_ANSWER_SYSTEM, temperature=0.0,
+                                               tags={"routing": "compare-lane"})
             except models.GuardrailBlocked as e:  # endpoint guardrail rejected the input - clean human reason
                 box["guardrail"] = str(e)
             except Exception as e:  # noqa: BLE001 - surface as a lane error, don't hang

@@ -43,7 +43,9 @@ function cheapestPerCategory(models: ModelDef[]): ModelDef[] {
 
 interface Question { id: string; t: string; cx: number }
 interface Feature { id: string; label: string; feature: string }
-interface GwCfg { ok: boolean; usageTracking?: boolean; rateLimits?: number; guardrails?: boolean; inferenceTable?: boolean; fallback?: boolean; error?: string }
+interface GwCfg { ok: boolean; service?: string; systemProvided?: boolean; usageTracking?: boolean; rateLimits?: number; guardrails?: boolean | null; inferenceTable?: boolean; fallback?: boolean; fallbackDestinations?: string[]; error?: string }
+// One Unity Gateway model-service rate-limit entry (per user, per minute).
+const ugRateLimit = (rpm: number) => ({ key: 'RATE_LIMIT_KEY_USER_DEFAULT', renewal_period: 'RATE_LIMIT_RENEWAL_PERIOD_MINUTE', requests: rpm });
 interface Chosen { id: string; short: string; tier: Tier }
 interface BudgetEffect {
   applied: boolean; consumedPct: number; capUsd: number | null;
@@ -194,10 +196,10 @@ export function Pipeline() {
     if (cfg && !polSeeded) { setDowngradeAt(cfg.policy.budget.downgrade_at_pct); setOpenOnlyAt(cfg.policy.budget.open_only_at_pct); setPolSeeded(true); }
   }, [cfg, polSeeded]);
 
-  // V2: the LIVE legacy per-endpoint Unity Gateway config, read from each routable endpoint via
-  // the SDK. WRITES run as the SIGNED-IN USER (Databricks Apps on-behalf-of-user), so
-  // a human admin can alter these platform-managed system endpoints even though the
-  // app's own SP cannot. Errors (e.g. you lack Manage) are surfaced inline.
+  // The LIVE Unity Gateway config of each model service (rate limits, fallback destinations,
+  // inference table). WRITES PATCH the model service AS THE SIGNED-IN USER (Databricks Apps
+  // on-behalf-of-user), so they are audited to a human admin with MANAGE on the service.
+  // Errors (e.g. missing MANAGE) are surfaced inline.
   const [gwConfig, setGwConfig] = useState<Record<string, GwCfg>>({});
   const [rlInput, setRlInput] = useState<Record<string, string>>({});
   const [gwErr, setGwErr] = useState<Record<string, string>>({});
@@ -219,12 +221,12 @@ export function Pipeline() {
     if (r?.ok) setGwConfig((g) => ({ ...g, [model]: r.config }));
     else {
       const raw = r?.error || 'write failed';
-      // OBO: the forwarded token only carries the model-serving scope after the admin
-      // approves the app once in-browser - point them at that instead of a raw scope error.
+      // OBO: the forwarded token only carries the needed scope after the admin approves the
+      // app once in-browser - point them at that instead of a raw scope error.
       const msg = /scope|consent/i.test(raw)
-        ? 'Approve the app’s model-serving permission once (reload the app in your browser and accept), then this write applies as you.'
-        : /Manage/i.test(raw)
-          ? 'You need CAN MANAGE on this endpoint (writes run as you, the signed-in admin).'
+        ? 'Approve the app’s Unity Catalog / AI Gateway permission once (reload the app in your browser and accept), then this write applies as you.'
+        : /Manage|PERMISSION_DENIED/i.test(raw)
+          ? 'You need MANAGE on this model service (writes run as you, the signed-in admin).'
           : raw;
       setGwErr((e) => ({ ...e, [model]: msg }));
     }
@@ -282,7 +284,7 @@ export function Pipeline() {
   useEffect(() => {
     if (!cfg || routerModel) return;
     const cheapestSmall = [...cfg.models.filter((m) => m.tier === 'small-oss')].sort((a, b) => a.price_out_per_1m - b.price_out_per_1m)[0];
-    const pick = cfg.models.find((m) => m.id === 'databricks-gpt-oss-20b') ?? cheapestSmall ?? cfg.models[0];
+    const pick = cfg.models.find((m) => m.id === 'system.ai.gpt-oss-20b') ?? cheapestSmall ?? cfg.models[0];
     if (pick) setRouterModel(pick.id);
   }, [cfg, routerModel]);
 
@@ -301,7 +303,7 @@ export function Pipeline() {
     if (!cfg || selected.length) return;
     const pin = (id: string, t: Tier) => cfg.models.find((m) => m.id === id)?.id
       ?? [...cfg.models.filter((m) => m.tier === t)].sort((a, b) => _perQ(a) - _perQ(b))[0]?.id;
-    const picks = [pin('databricks-claude-opus-5', 'frontier'), pin('databricks-glm-5-3', 'large-oss'), pin('', 'small-oss')].filter(Boolean) as string[];
+    const picks = [pin('system.ai.claude-opus-5', 'frontier'), pin('system.ai.glm-5-3', 'large-oss'), pin('', 'small-oss')].filter(Boolean) as string[];
     if (picks.length) setSelected(picks);
   }, [cfg, selected.length]);
 
@@ -605,10 +607,10 @@ export function Pipeline() {
                 </div>
               )}
 
-              {/* Manual only: live legacy per-endpoint Unity Gateway config for the 3 picks, via the SDK */}
+              {/* Manual only: live Unity Gateway model-service config for the 3 picks */}
               {!autoClassifier && Object.keys(gwConfig).length > 0 && (
                 <div className="rounded-xl bg-white/[0.03] p-3 ring-1 ring-white/10">
-                  <div className={`${EB} mb-2`}>Live Unity Gateway config <span className="font-normal normal-case text-white/40">· read from each endpoint via the SDK</span></div>
+                  <div className={`${EB} mb-2`}>Live Unity Gateway config <span className="font-normal normal-case text-white/40">· read from each model service · enforced by Unity Gateway</span></div>
                   <div className="flex flex-col gap-1.5">
                     {selected.map((id) => {
                       const c = gwConfig[id];
@@ -622,27 +624,20 @@ export function Pipeline() {
                             <span className="num w-[120px] shrink-0 font-semibold text-white/80">{short}</span>
                             {c.ok ? (
                               <>
-                                {/* Each option is a 3D pressable button. In Admin view a click writes the
-                                    change to the real endpoint AS THE SIGNED-IN USER (OBO) - a human admin can
-                                    alter these platform-managed endpoints even though the app SP can't. */}
-                                <GwToggle on={!!c.usageTracking} label="usage" busy={busyId} disabled={!admin}
-                                  onClick={admin ? () => applyGateway(id, { usage_tracking_config: { enabled: !c.usageTracking } }) : undefined}
-                                  title={admin ? 'Toggle usage tracking (feeds system.ai_gateway.usage) - runs as you' : 'Usage-tracking status - switch to Admin to change'} />
+                                {/* Each option is a 3D pressable button. In Admin view a click PATCHes the
+                                    model service AS THE SIGNED-IN USER (OBO). */}
+                                <span className="num inline-flex items-center rounded-lg bg-moss/20 px-2 py-1 text-[10px] text-[#B7E8C8] ring-1 ring-moss/40" title="Usage tracking is automatic for every model service (system.ai_gateway.usage)">✓ usage (automatic)</span>
                                 <GwToggle on={(c.rateLimits ?? 0) > 0} label={`rate limits${c.rateLimits ? ` (${c.rateLimits})` : ''}`} busy={busyId} disabled={!admin}
-                                  onClick={admin ? () => applyGateway(id, (c.rateLimits ?? 0) > 0 ? { rate_limits: [] } : { rate_limits: [{ calls: 60, renewal_period: 'minute', key: 'endpoint' }] }) : undefined}
-                                  title={admin ? 'Toggle a 60/min endpoint rate limit on/off (runs as you); use the field to set a custom rpm' : 'Rate-limit status - switch to Admin to change'} />
-                                <GwToggle on={!!c.guardrails} label="guardrails" busy={busyId} disabled={!admin}
-                                  onClick={admin ? () => applyGateway(id, c.guardrails ? { guardrails: null } : { guardrails: { input: { pii: { behavior: 'BLOCK' }, safety: true }, output: { pii: { behavior: 'BLOCK' }, safety: true } } }) : undefined}
-                                  title={admin ? 'Toggle PII + safety guardrails on this endpoint (runs as you)' : 'Guardrail status - switch to Admin to change'} />
-                                <GwToggle on={!!c.inferenceTable} label="inference table" busy={busyId} disabled={!admin || !c.inferenceTable}
-                                  onClick={admin && c.inferenceTable ? () => applyGateway(id, { inference_table_config: { enabled: false } }) : undefined}
-                                  title={admin ? (c.inferenceTable ? 'Turn inference-table logging off (runs as you)' : 'Enabling needs a Unity Catalog catalog.schema target - configure it in the workspace') : 'Inference-table status - switch to Admin to change'} />
-                                {/* Fallback can't attach to a system pay-per-token endpoint (platform-verified) */}
-                                <span className="num inline-flex items-center rounded-lg bg-white/[0.05] px-2 py-1 text-[10px] text-white/35 ring-1 ring-white/10" title="Fallback is not supported on system pay-per-token endpoints - it needs a custom endpoint you own.">⊘ fallback (custom endpoint)</span>
+                                  onClick={admin ? () => applyGateway(id, { 'config.rate_limits': (c.rateLimits ?? 0) > 0 ? [] : [ugRateLimit(60)] }) : undefined}
+                                  title={admin ? 'Toggle a 60/min per-user rate limit on this model service (runs as you); use the field to set a custom rpm' : 'Rate-limit status - switch to Admin to change'} />
+                                <GwToggle on={!!c.inferenceTable} label="inference table" busy={busyId} disabled
+                                  title={c.inferenceTable ? 'Inference table enabled on this model service (its parent/prefix cannot be changed after creation)' : 'Enable an inference table on the model service in Unity Gateway (needs a catalog.schema target)'} />
+                                <GwToggle on={!!c.fallback} label={`fallback${c.fallbackDestinations?.length ? ` (${c.fallbackDestinations.length})` : ''}`} busy={busyId} disabled
+                                  title={c.systemProvided ? 'system.ai services have a single destination; create your own model service for fallback destinations' : 'Fallback destinations on this model service (config.routing.fallback.destinations)'} />
                                 {admin && (
                                   <span className="ml-auto flex items-center gap-1">
                                     <input value={rlInput[id] ?? ''} onChange={(e) => setRlInput((s) => ({ ...s, [id]: e.target.value }))} placeholder="rpm" aria-label="custom rate limit per minute" className="num w-[46px] rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white ring-1 ring-white/10 outline-none" />
-                                    <button disabled={busyId} onClick={() => { const n = parseInt(rlInput[id] || '', 10); applyGateway(id, { rate_limits: n > 0 ? [{ calls: n, renewal_period: 'minute', key: 'endpoint' }] : [] }); }} title="Set a custom per-minute rate limit on this endpoint (runs as you)" className="rounded bg-lava/80 px-1.5 py-0.5 text-[10px] font-semibold text-white transition hover:bg-lava disabled:opacity-40">{busyId ? '…' : 'set rpm'}</button>
+                                    <button disabled={busyId} onClick={() => { const n = parseInt(rlInput[id] || '', 10); applyGateway(id, { 'config.rate_limits': n > 0 ? [ugRateLimit(n)] : [] }); }} title="Set a custom per-user, per-minute rate limit on this model service (runs as you)" className="rounded bg-lava/80 px-1.5 py-0.5 text-[10px] font-semibold text-white transition hover:bg-lava disabled:opacity-40">{busyId ? '…' : 'set rpm'}</button>
                                   </span>
                                 )}
                               </>
@@ -655,7 +650,7 @@ export function Pipeline() {
                       );
                     })}
                   </div>
-                  <p className="mt-2 text-[10.5px] leading-[1.5] text-white/40">Real per-endpoint policy, live via the SDK. These are <b className="text-white/55">system pay-per-token</b> endpoints (platform-managed): the app's service principal can't write to them, so <b className="text-white/55">writes run as you (the signed-in admin)</b> via on-behalf-of-user auth and are audited to you. <span className="text-[#93D3AB]">Usage tracking</span> feeds <span className="num">system.ai_gateway.usage</span>. <b className="text-white/55">Fallback</b> isn't supported on this endpoint type - it's enforced app-side (Fallbacks panel) or on a custom endpoint.</p>
+                  <p className="mt-2 text-[10.5px] leading-[1.5] text-white/40">Real model-service policy, enforced by <b className="text-white/55">Unity Gateway</b>. <b className="text-white/55">Writes run as you (the signed-in admin)</b> via on-behalf-of-user auth, need MANAGE on the service, and are audited to you. <span className="text-[#93D3AB]">Usage tracking</span> is automatic (<span className="num">system.ai_gateway.usage</span>). <b className="text-white/55">Fallback destinations</b> live on a model service you create; the app's own fallback chain is only a labelled demo / opt-in fallback.</p>
                 </div>
               )}
 

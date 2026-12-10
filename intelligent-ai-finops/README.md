@@ -1,24 +1,97 @@
-# Intelligent AI FinOps (V2)
+# Intelligent AI FinOps: a FinOps router pattern built on Unity Gateway
 
-A deployable Databricks App that turns the "route each query to the cheapest model
-that still clears a quality bar" story into a working product on **Unity Gateway
-+ Model Serving**. V2 is a real router and a real FinOps view, not just a slideshow:
+A deployable Databricks App that routes each query to the cheapest model that still
+clears a quality bar, built on **Unity Gateway model services**. Unity Gateway governs
+every model call (Unity Catalog access, rate limits, fallbacks, budgets, usage
+tracking, inference tables). The app adds the FinOps layer on top: complexity routing,
+budget tiering that downgrades before anything blocks, a semantic cache, and a cost
+view built from billing system tables.
 
-- **The app is the gateway.** It exposes an OpenAI-compatible `POST /v1/chat/completions`
-  proxy (`finops-auto`) that classifies each prompt, routes it to the cheapest
-  sufficient model, and enforces app-level guardrails, rate limits, semantic cache,
-  fallback, and a live budget.
-- **Cost and savings come from real Unity Catalog system tables** (`system.ai_gateway.usage`,
-  `system.serving`), priced with the published DBU rate card, read by the app service
-  principal through a SQL warehouse. Coding-agent spend and gateway reliability are
-  read from the same telemetry.
-- **Governance writes are real** via on-behalf-of-user: guardrails, rate limits, and
-  usage tracking are applied to real serving endpoints as the signed-in admin.
+- **An OpenAI-compatible router.** `POST /v1/chat/completions` with `model="finops-auto"`
+  classifies each prompt, picks the cheapest sufficient **model service**
+  (`system.ai.<model>` or `<catalog>.<schema>.<service>`), and calls it on
+  `/ai-gateway/mlflow/v1/chat/completions`. Every call carries the
+  `Databricks-Ai-Gateway-Request-Tags` header (`app`, `project`, `tier`, `routing`, ...)
+  so spend is attributable to the routing decision that caused it.
+- **Unity Gateway enforces the controls.** Rate limits, fallback destinations, and
+  inference tables are configured on the model service; access is the UC `EXECUTE`
+  grant; budgets are account-level Unity Gateway budgets. The app reads and edits that
+  config through the model-service API, and labels its own app-side pre-checks as
+  fallbacks.
+- **Cost comes from billing.** Hosted-model spend is `system.billing.usage` joined to
+  `system.billing.list_prices`; external-model spend is
+  `system.ai_gateway.external_model_spend`; usage, chargeback by request tag,
+  coding-agent spend (`session_metadata`), and reliability (`routing_information.attempts`)
+  come from `system.ai_gateway.usage`.
 
 Everything is **config-driven**: nothing workspace-specific is hardcoded in the
 backend or `app.yaml`. It also **degrades gracefully**: any piece you have not wired
-up yet (warehouse, Lakebase, endpoints) falls back to a safe default instead of
-failing, so the app always runs.
+up yet (warehouse, Lakebase, billing grant, model services) falls back to a safe,
+labelled default instead of failing, so the app always runs.
+
+### Architecture
+
+```
+ clients (App · agent · job · notebook · OpenAI SDK)
+        │  POST /v1/chat/completions  model=finops-auto
+        ▼
+ ┌──────────────────── FinOps router (this app) ─────────────── app-enforced ──┐
+ │ classify complexity → pick cheapest sufficient model service                │
+ │ budget tiering (Complex → Medium → Small before block) · semantic cache     │
+ │ PII/keyword scan · prompt compression · request tags                        │
+ └─────────────────────────────────────────────────────────────────────────────┘
+        │  POST /ai-gateway/mlflow/v1/chat/completions
+        │  model=system.ai.<model>   Databricks-Ai-Gateway-Request-Tags: {...}
+        ▼
+ ┌──────────────────── Unity Gateway model service ─────── gateway-enforced ───┐
+ │ UC EXECUTE · rate limits · fallback destinations · budgets (alert / block)  │
+ │ usage tracking (automatic) · inference table · service policies (Beta)      │
+ └─────────────────────────────────────────────────────────────────────────────┘
+        │
+        ▼
+ system.ai_gateway.usage · system.billing.usage × list_prices · external_model_spend
+        └──► Cost tab · coding agents · reliability · live budget spend
+```
+
+| Control | Enforced by | Notes |
+|---|---|---|
+| Access | Unity Gateway (UC `EXECUTE` on the model service) | Replaces serving-endpoint `CAN_QUERY` |
+| Rate limits | Unity Gateway (`config.rate_limits`) | A gateway 429 is passed through. The app's in-process limiter runs only in demo mode or with `FINOPS_APP_RATE_LIMIT=true`, labelled as a fallback |
+| Fallbacks | Unity Gateway (`config.routing.fallback.destinations`) | Visible in `routing_information.attempts`. The app's fallback chain runs only in demo mode or with `FINOPS_APP_FALLBACK=true` |
+| Budget hard cap | Unity Gateway budgets (account level) | Alert, and optionally block; enforced approximately. Budgets do not downgrade traffic |
+| Budget tiering (downgrade before block) | App | Lowers the tier ceiling as spend approaches the cap |
+| Complexity routing, semantic cache, compression, PII/keyword scan | App | |
+| Usage tracking, inference tables | Unity Gateway | Usage tracking is automatic for model services |
+
+> **Roadmap status** (see the public [Unity Gateway docs](https://docs.databricks.com/aws/en/ai-gateway/model-services))
+> - **Smart Router** is in Beta and covers coding agents only. General-purpose
+>   routing is on the Unity Gateway roadmap; until then this app's router fills that gap.
+> - **Semantic caching** is not on the Unity Gateway roadmap. It stays an app feature here.
+> - **Service policies** (gateway-side guardrails) are in Beta. The app's PII/keyword
+>   scan remains as an app-side layer.
+
+### Migrating from serving endpoints / legacy AI Gateway
+
+Earlier versions called `/serving-endpoints/<databricks-*>/invocations` and wrote the
+per-endpoint `ai_gateway` block. This version moves to Unity Gateway model services:
+
+- `config/models.yaml` ids are model-service names (`system.ai.gpt-oss-20b`, not
+  `databricks-gpt-oss-20b`). Saved router policies with old `databricks-*` ids are
+  mapped to `system.ai.*` automatically.
+- Retired models were removed (DeepSeek V4 Pro 0813, DeepSeek V4 Flash 0731, GPT-5) and
+  replaced with current `system.ai` models. Each entry now carries `lifecycle` and
+  `price_source` metadata, and models past their retirement date are not loaded.
+- Grant the app service principal `EXECUTE` on the model services (plus `USE CATALOG` /
+  `USE SCHEMA`). Serving-endpoint `CAN_QUERY` does not grant Unity Gateway access.
+- Legacy settings do not move. Re-create rate limits, fallbacks, and inference tables
+  on the model service.
+- The app works with **Enforce Unity Gateway** turned on. An opt-in legacy adapter
+  (`FINOPS_INFERENCE_PATH=legacy`) remains only for workspaces without `system.ai`
+  services; it sends no request tags, gets no model-service governance, and is rejected
+  once enforcement is on.
+
+Follow the public [Migrate to Unity Gateway](https://docs.databricks.com/aws/en/ai-gateway/migrate-to-unity-gateway)
+guide for the workspace-side steps and timelines.
 
 ---
 
@@ -26,8 +99,8 @@ failing, so the app always runs.
 
 | Mode | Set | What you get | Setup needed |
 |---|---|---|---|
-| **Live** (default) | `demo_mode=false` | Real Model Serving answers/tokens/latency, real judge, real system-table cost data | Endpoints + warehouse + grants (see [V2_SETUP.md](V2_SETUP.md)) |
-| **Demo** | `demo_mode=true` | Synthesised numbers + placeholder answers, prices still the real rate card | Nothing. Runs on any workspace, offline |
+| **Live** (default) | `demo_mode=false` | Real Unity Gateway answers/tokens/latency, real judge, billed cost from system tables | Model-service grants + warehouse + system-table grants (see [V2_SETUP.md](V2_SETUP.md)) |
+| **Demo** | `demo_mode=true` | Synthesised numbers + placeholder answers, rate-card estimates (labelled) | Nothing. Runs on any workspace, offline |
 
 Live mode is the shipped default. Anything not yet configured degrades to demo for
 that feature only, so a first live deploy still runs end to end.
@@ -47,9 +120,10 @@ To deploy into a workspace you need:
 - **Python** >= 3.11 (only for running locally; the deployed app uses the Apps runtime,
   which pip-installs `requirements.txt` for you, no manual install in the workspace).
 - Permission to **create a Databricks App** in the target workspace.
-- For **live mode**, the Databricks features in [V2_SETUP.md](V2_SETUP.md): Model Serving
-  endpoints, an embedding endpoint, a serverless SQL warehouse, and the system-table
-  grants. The app self-checks all of these at `/api/setup/readiness`.
+- For **live mode**, the Databricks features in [V2_SETUP.md](V2_SETUP.md): `EXECUTE` on the
+  Unity Gateway model services (chat + `system.ai.gte-large-en` for embeddings), a
+  serverless SQL warehouse, and the system-table grants. The app self-checks all of these
+  at `/api/setup/readiness`.
 
 ---
 
@@ -62,14 +136,20 @@ files stay generic and each target injects its own values.
 
 | Variable | Env var | Default | Purpose |
 |---|---|---|---|
-| `demo_mode` | `FINOPS_DEMO_MODE` | `false` | Offline synthesised vs real endpoints |
+| `demo_mode` | `FINOPS_DEMO_MODE` | `false` | Offline synthesised vs real model services |
 | `judge_enabled` | `FINOPS_JUDGE_ENABLED` | `true` | LLM-as-judge column in Compare |
-| `dbu_to_usd` | `FINOPS_DBU_TO_USD` | `0.07` | Your negotiated $/DBU (list rate default) |
+| `dbu_to_usd` | `FINOPS_DBU_TO_USD` | `0.07` | $/DBU for per-request **estimates** and the labelled demo fallback only; billed cost uses `system.billing.list_prices` |
 | `data_source` | `FINOPS_DATA_SOURCE` | `system_tables` | Cost tab: real system tables vs demo |
-| `embed_endpoint` | `FINOPS_EMBED_ENDPOINT` | `databricks-gte-large-en` | Semantic-cache embeddings |
+| `embed_endpoint` | `FINOPS_EMBED_ENDPOINT` | `databricks-gte-large-en` | Semantic-cache embeddings. Legacy names map to `system.ai.*`; `FINOPS_EMBED_SERVICE` sets a model service directly |
 | `warehouse_id` | `FINOPS_WAREHOUSE_ID` | *(blank)* | Serverless SQL warehouse the app SP uses |
 | `lakebase_endpoint` / `lakebase_host` / `lakebase_db` | `LAKEBASE_*` | *(blank)* / `databricks_postgres` | Optional durable cache + semantic cache (Autoscaling Lakebase + pgvector) |
 | `tools_catalog` / `tools_schema` | `FINOPS_TOOLS_*` | *(blank)* | Optional real agent-tool functions |
+| *(env only)* | `FINOPS_MODEL_SERVICE_SCHEMAS` | *(blank)* | Extra `catalog.schema` list to discover custom model services in (always includes `system.ai`) |
+| *(env only)* | `FINOPS_PROJECT_TAG` / `FINOPS_ENVIRONMENT_TAG` | `finops-router` / *(blank)* | Request-tag values sent on every call |
+| *(env only)* | `FINOPS_CHARGEBACK_TAG` | `project` | Request-tag key the Cost tab charges back by |
+| *(env only)* | `FINOPS_ACCOUNT_ID` / `FINOPS_BUDGET_ID` | *(blank)* | Optional: read live budget spend from the Budget Spend Status API |
+| *(env only)* | `FINOPS_APP_RATE_LIMIT` / `FINOPS_APP_FALLBACK` | `false` | Opt into the app-side rate limiter / fallback chain in live mode |
+| *(env only)* | `FINOPS_INFERENCE_PATH` | `unity_gateway` | `legacy` = opt-in serving-endpoint adapter (not for Enforce Unity Gateway workspaces) |
 
 Blank workspace variables are safe: the cost tab falls back to demo, the semantic
 cache falls back to in-process, the tools demo falls back to a sample set.
@@ -84,10 +164,11 @@ Two targets ship in `databricks.yml`:
   optional `tools_*`) or pass `--var`, then `bundle deploy -t prod`.
 
 Also editable, no code changes:
-- `config/models.yaml`: the model registry in three tiers (`frontier`, `large-oss`,
-  `small-oss`), each with its FMAPI DBU rate card. Trim to the endpoints your workspace
-  has. `/api/models/discover` cross-references this against your live endpoints and
-  flags any that are missing or unpriced.
+- `config/models.yaml`: the model-service registry in three tiers (`frontier`,
+  `large-oss`, `small-oss`), each with its FMAPI DBU rate card (used for routing
+  estimates), `price_source`, and `lifecycle` (status + public retirement date).
+  Candidates are intersected with the model services the app can discover, and
+  `/api/models/discover` shows which are available, missing, or unpriced.
 - `config/policy.yaml`: routing thresholds, budget ceilings, fallback, rate limits.
 
 ---
@@ -170,18 +251,19 @@ In the manual path, `app.yaml` supplies the env, so set your values there (the b
    the cheapest answer within a judge point of the best wins. Includes an example-question
    library across Simple / Medium / Complex.
 2. **Smart routing**: the live `POST /v1/chat/completions` proxy (point any OpenAI client at
-   it with model `finops-auto`). Pick the models you would route across and the governance to
-   apply (rate limits, guardrails, complexity-based routing, budget easing); it routes to the
+   it with model `finops-auto`). Pick the model services you would route across and the
+   governance to apply (each tick says whether Unity Gateway or the app enforces it); it routes to the
    cheapest model that clears the complexity bar, and as the budget fills that bar tightens.
    Every response carries a routing receipt (served-by, cost, savings, complexity, guardrail /
    cache / fallback badges) plus the semantic-cache stats. A User / Admin persona toggle locks
    the model set for end users.
-3. **Cost & savings**: real spend from system tables, spend by model and tier, the routed
-   vs frontier counterfactual (what routing avoided on real traffic), coding-agent spend by
-   harness and developer, gateway reliability, chargeback by team, and a forward projection.
+3. **Cost & savings**: billed spend (`system.billing` + `external_model_spend`), spend by
+   model and tier, the routed vs frontier counterfactual (what routing avoided on real
+   traffic), coding-agent spend by agent and developer (`session_metadata`), gateway
+   reliability (`routing_information.attempts`), chargeback by request tag, and a projection.
 4. **Why Databricks**: build-vs-inherit, with the real config and SQL artifacts.
-5. **How it works**: the request flow end to end, one governed gateway to the cheapest
-   sufficient model and back.
+5. **How it works**: the request flow end to end: the FinOps router picks the model, Unity
+   Gateway governs the call, and each control is labelled with who enforces it.
 
 ---
 
@@ -198,15 +280,18 @@ In the manual path, `app.yaml` supplies the env, so set your values there (the b
 │   ├── appconfig.py         config loader + env flags
 │   ├── proxy.py             the router: classify → route → govern → serve
 │   ├── gateway.py           routing policy, complexity, budget ceiling
-│   ├── models.py            registry (DBU rate card → $) + FMAPI invocation
-│   ├── datasource.py        real system-table cost overview
+│   ├── models.py            model-service registry (lifecycle, rate card) + invocation
+│   ├── unitygateway.py      Unity Gateway client: /ai-gateway/mlflow/v1, request tags, model-service API, grants
+│   ├── governance.py        model-service config read + PATCH, EXECUTE grants
+│   ├── budgets.py           Budget Spend Status API (optional) for budget tiering
+│   ├── datasource.py        cost SQL: billing × list_prices, external_model_spend, chargeback
 │   ├── costcache.py         cost overview cache (memory → Lakebase → compute)
 │   ├── semcache.py          semantic cache (embeddings + cosine; L1 in-process, L2 pgvector on Lakebase)
 │   ├── lakebase.py          Autoscaling Lakebase pool (SP OAuth) + durable-store helpers
 │   ├── guardrails.py        app-layer PII / keyword guardrails
-│   ├── codingagents.py      coding-agent spend from user_agent
+│   ├── codingagents.py      coding-agent spend from session_metadata
 │   ├── reliability.py       gateway fallback / error telemetry
-│   ├── setup.py             /api/setup/readiness + endpoint discovery
+│   ├── setup.py             /api/setup/readiness + model-service discovery
 │   ├── compare.py           Compare streaming lanes
 │   └── judge.py             LLM-as-judge (+ best-effort MLflow)
 ├── src/                     Vite + React + TS frontend
@@ -219,10 +304,10 @@ In the manual path, `app.yaml` supplies the env, so set your values there (the b
 
 - **Config-driven and portable.** The only "which workspace" input is the CLI profile.
   All values are bundle variables (or `app.yaml` env for the manual path).
-- **Degrades gracefully.** Missing warehouse, Lakebase, endpoint, or embedding never hard
-  fails; the affected feature falls back and `/api/setup/readiness` shows what to fix.
-- **Honest pricing.** Cost is real usage times the published DBU rate card times your
-  `$/DBU`. Endpoints without a published rate are flagged, never given a fabricated price.
-- **Out of scope by design:** end-user auth beyond the Databricks Apps identity, and
-  contract-accurate billed dollars (use `system.billing.usage` join if you need billed $;
-  the query shape is unchanged).
+- **Degrades gracefully.** Missing warehouse, Lakebase, model-service grant, or embedding
+  never hard fails; the affected feature falls back and `/api/setup/readiness` shows what to fix.
+- **Pricing sources are labelled.** Billed cost is list price from `system.billing.list_prices`
+  (not negotiated discounts) plus estimated external spend. Per-request receipts and routing
+  use the published DBU rate card; if billing isn't readable the Cost tab says it is showing
+  a rate-card estimate. Services without a published rate are flagged, never priced.
+- **Out of scope by design:** end-user auth beyond the Databricks Apps identity.

@@ -73,7 +73,7 @@ function defaultLanes(models: ModelDef[]): string[] {
   const perQ = (m: ModelDef) => 800 * m.price_in_per_1m + 400 * m.price_out_per_1m;
   const cheapestOf = (t: Tier) => [...models.filter((m) => m.tier === t)].sort((a, b) => perQ(a) - perQ(b))[0]?.id;
   const pin = (id: string, t: Tier) => models.find((m) => m.id === id)?.id ?? cheapestOf(t);
-  const chosen = [pin('databricks-claude-opus-5', 'frontier'), pin('databricks-glm-5-3', 'large-oss'), cheapestOf('small-oss')].filter(Boolean) as string[];
+  const chosen = [pin('system.ai.claude-opus-5', 'frontier'), pin('system.ai.glm-5-3', 'large-oss'), cheapestOf('small-oss')].filter(Boolean) as string[];
   for (const m of models) {
     if (chosen.length >= 3) break;
     if (!chosen.includes(m.id)) chosen.push(m.id);
@@ -110,7 +110,7 @@ export function Compare() {
   useEffect(() => {
     if (cfg && !judgeModel) {
       const cheapestSmall = [...cfg.models.filter((m) => m.tier === 'small-oss')].sort((a, b) => a.price_out_per_1m - b.price_out_per_1m)[0];
-      const pick = cfg.models.find((m) => m.id === 'databricks-kimi-k3') ?? cheapestSmall ?? cfg.models[0];
+      const pick = cfg.models.find((m) => m.id === 'system.ai.kimi-k3') ?? cheapestSmall ?? cfg.models[0];
       if (pick) setJudgeModel(pick.id);
     }
   }, [cfg, judgeModel]);

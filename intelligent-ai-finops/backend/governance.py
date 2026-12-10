@@ -1,50 +1,75 @@
-"""V2: read the LIVE legacy per-endpoint Unity Gateway config via the SDK.
+"""Live Unity Gateway governance on each MODEL SERVICE (read + admin write).
 
-The demo panels are illustrative; this returns the REAL per-endpoint `ai_gateway`
-block the platform actually enforces - usage tracking, rate limits, guardrails,
-inference tables, fallbacks. Cached in-process with a short TTL so the UI stays
-snappy (config changes rarely; a fresh SDK round-trip per endpoint per render
-would be wasteful). The Lakebase durable store could persist this cache across
-restarts, but the payload is tiny and one SDK call is already fast, so an in-process
-cache is the right tool here - see V2_SETUP.md.
+Reads the model service (`GET /api/2.1/unity-catalog/model-services/{name}`) and
+summarises the controls Unity Gateway itself enforces: rate limits, fallback
+destinations, inference-table logging, destinations, and service tags. Usage tracking
+is automatic for model services (every call lands in system.ai_gateway.usage), so it is
+reported as always on.
+
+Writes PATCH the model service with a granular `update_mask` (rate limits, fallback
+destinations, inference table) and grant `EXECUTE` through the UC permissions API.
+These replace the legacy `PUT /api/2.0/serving-endpoints/{id}/ai-gateway` call.
+
+Writes run as the SIGNED-IN USER when the Databricks Apps forwarded token is present,
+so the change is made, and audited, under a human admin's identity (they need MANAGE on
+the service). For `system.ai.*` services: authorized users can set rate limits and
+inference tables; custom fallback routing needs a model service you create in your own
+catalog/schema.
+
+Cached in-process with a short TTL so the UI stays responsive.
 """
 from __future__ import annotations
 
-import os
 import time
+
+from . import unitygateway as ug
 
 _TTL = 120.0
 _cache: dict[str, tuple[float, dict]] = {}
 
 
-def _summarize(ag) -> dict:
-    """Normalise the SDK AiGatewayConfig object into UI-friendly flags/counts."""
-    ut = getattr(ag, "usage_tracking_config", None) if ag else None
-    rl = getattr(ag, "rate_limits", None) if ag else None
-    gr = getattr(ag, "guardrails", None) if ag else None
-    it = getattr(ag, "inference_table_config", None) if ag else None
-    fb = getattr(ag, "fallback_config", None) if ag else None
+def summarize(svc: dict) -> dict:
+    """Normalise a model-service resource into UI-friendly flags/counts."""
+    cfg = (svc or {}).get("config") or {}
+    routing = cfg.get("routing") or {}
+    dests = routing.get("destinations") or []
+    fb = ((routing.get("fallback") or {}).get("destinations")) or []
+    rl = cfg.get("rate_limits") or []
+    it = cfg.get("inference_table") or {}
+    name = ug._strip(svc.get("name") or svc.get("full_name") or "")
     return {
-        "usageTracking": bool(ut and getattr(ut, "enabled", False)),
-        "rateLimits": len(rl) if rl else 0,
-        "guardrails": gr is not None,
-        "inferenceTable": bool(it and getattr(it, "enabled", False)),
-        "fallback": bool(fb and getattr(fb, "enabled", False)),
+        "service": name,
+        "systemProvided": name.startswith("system.ai."),
+        "usageTracking": True,  # automatic for every model service
+        "rateLimits": len(rl),
+        "rateLimitDetail": [
+            {"key": r.get("key"), "principal": r.get("principal"),
+             "renewalPeriod": r.get("renewal_period"), "requests": r.get("requests"),
+             "tokens": r.get("tokens")} for r in rl
+        ],
+        "destinations": [d.get("name") for d in dests],
+        "fallback": len(fb) > 0,
+        "fallbackDestinations": [d.get("name") for d in fb],
+        "inferenceTable": bool(it.get("parent") or it.get("table_name_prefix")),
+        # Guardrails on Unity Gateway are service policies (Beta), managed outside the
+        # model-service config payload, so they are not readable here (None = unknown).
+        "guardrails": None,
+        "etag": svc.get("etag"),
+        "enforcedBy": "unity-gateway",
     }
 
 
 def endpoint_config(model_id: str) -> dict:
+    """Live summary for one model service (name kept for API compatibility)."""
     now = time.time()
     hit = _cache.get(model_id)
     if hit and now - hit[0] < _TTL:
         return hit[1]
     try:
-        from databricks.sdk import WorkspaceClient
-        ep = WorkspaceClient().serving_endpoints.get(model_id)
-        summ = _summarize(getattr(ep, "ai_gateway", None))
+        summ = summarize(ug.get_model_service(model_id))
         summ["ok"] = True
     except Exception as e:  # noqa: BLE001 - degrade to a visible flag, never hang
-        summ = {"ok": False, "error": str(e)[:120]}
+        summ = {"ok": False, "error": str(e)[:160], "service": model_id}
     _cache[model_id] = (now, summ)
     return summ
 
@@ -53,37 +78,24 @@ def configs(model_ids: list[str]) -> dict:
     return {mid: endpoint_config(mid) for mid in model_ids}
 
 
-_AG_FIELDS = ("usage_tracking_config", "rate_limits", "guardrails",
-              "inference_table_config", "fallback_config")
-
-
-def _client(user_token: str | None = None):
-    """A WorkspaceClient acting as the SIGNED-IN USER when a forwarded token is given
-    (Databricks Apps on-behalf-of-user), else the app's service principal.
-
-    System pay-per-token endpoints are platform-managed: the app SP can't be granted
-    CAN_MANAGE on them, but a human admin CAN write their ai_gateway config. So writes
-    run as the user (their token, from the X-Forwarded-Access-Token header) - the change
-    lands on the real endpoint and is audited to that person."""
-    from databricks.sdk import WorkspaceClient
-    if user_token:
-        host = os.environ.get("DATABRICKS_HOST", "")
-        if host and not host.startswith("http"):
-            host = f"https://{host}"
-        return WorkspaceClient(host=host or None, token=user_token, auth_type="pat")
-    return WorkspaceClient()
-
-
-def set_endpoint_gateway(model_id: str, patch: dict, user_token: str | None = None) -> dict:
-    """Admin-style WRITE: merge `patch` into the endpoint's ai_gateway config and PUT
-    it via the SDK. Runs AS THE SIGNED-IN USER when `user_token` is supplied (so a human
-    admin can alter a platform-managed system endpoint that the app SP cannot). Reads the
-    current config first so a partial patch (e.g. just rate_limits) doesn't clobber the
-    other fields. Returns the refreshed summary and busts the read cache."""
-    w = _client(user_token)
-    cur = (w.serving_endpoints.get(model_id).as_dict().get("ai_gateway") or {})
-    body = {k: v for k, v in cur.items() if k in _AG_FIELDS}
-    body.update(patch)
-    w.api_client.do("PUT", f"/api/2.0/serving-endpoints/{model_id}/ai-gateway", body=body)
-    _cache.pop(model_id, None)  # force a fresh read next time
+def set_service_config(model_id: str, patch: dict, user_token: str | None = None) -> dict:
+    """Admin WRITE: PATCH the model service with `patch` = {update_mask_path: value},
+    e.g. {"config.rate_limits": [ug.rate_limit(60)]}. Only the paths in
+    unitygateway.WRITABLE_MASKS are accepted. Runs as the signed-in user when a
+    forwarded token is supplied. Returns the refreshed summary."""
+    cached = _cache.get(model_id)
+    etag = cached[1].get("etag") if cached and cached[1].get("ok") else None
+    ug.update_model_service(model_id, patch, user_token=user_token, etag=etag)
+    _cache.pop(model_id, None)
     return endpoint_config(model_id)
+
+
+def grant_execute(model_id: str, principal: str, user_token: str | None = None) -> dict:
+    """Grant EXECUTE on the model service to `principal` (user email, account group, or
+    service-principal application id). Runs as the signed-in user when possible."""
+    ug.grant_execute(model_id, principal, user_token=user_token)
+    return {"service": model_id, "principal": principal, "granted": ["EXECUTE"]}
+
+
+# Backwards-compatible name for callers that still import the old writer.
+set_endpoint_gateway = set_service_config

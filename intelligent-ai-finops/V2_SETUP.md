@@ -1,4 +1,4 @@
-# V2 setup: make it deployable in your Databricks workspace
+# Setup: deploy the FinOps router on Unity Gateway in your workspace
 
 This is the checklist to run the app in **live mode** against your own workspace.
 The app degrades gracefully, so you can deploy first and light up each feature as you
@@ -12,16 +12,24 @@ item below as green or red with the exact fix.
 | # | Feature / service | Required for | Notes |
 |---|---|---|---|
 | 1 | **Databricks Apps** | Everything | The app runs as an Apps container. |
-| 2 | **Model Serving / Foundation Model APIs** (pay-per-token) | Live Compare, Smart routing, the OpenAI-compatible proxy (`/v1/chat/completions`) | The endpoints in `config/models.yaml` must exist in your **region**; the app SP needs `CAN_QUERY`. |
-| 3 | **Embedding endpoint** (`databricks-gte-large-en`) | Semantic cache | Present by default in most workspaces; SP needs `CAN_QUERY`. Override with `embed_endpoint`. |
+| 2 | **Unity Gateway model services** (`system.ai.*`, plus any you create) | Live Compare, Smart routing, the OpenAI-compatible proxy (`/v1/chat/completions`) | Databricks-hosted models already exist as model services in `system.ai`. The app SP needs `USE CATALOG`, `USE SCHEMA` and `EXECUTE`. A model must be available in your **region**; the app only routes to services it can discover. |
+| 3 | **Embedding model service** (`system.ai.gte-large-en`) | Semantic cache | SP needs `EXECUTE`. Override with `FINOPS_EMBED_SERVICE` (or the legacy `embed_endpoint` var, mapped to `system.ai.*`). |
 | 4 | **Serverless SQL warehouse** | Cost & savings, coding-agents, reliability, tools tabs | Any small serverless warehouse; SP needs `CAN USE`. Set `warehouse_id`. |
-| 5 | **Unity Catalog system tables** | Real cost / usage data | Grant SP `SELECT` on `system.ai_gateway` and `system.serving` (and `system.billing` for billed-$). Metastore-admin action. |
-| 6 | **Unity Gateway usage tracking** | Cost / coding-agent / reliability data | Without it, `system.ai_gateway.usage` stays empty even with grants. Only traffic after enabling is captured. |
-| 7 | **On-behalf-of-user scopes + admin consent** | Governance writes (guardrails, rate limits, usage) | Scopes `model-serving`, `sql` are declared in `databricks.yml`. The admin must consent once in-browser at first login. |
-| 8 | **Autoscaling Lakebase (Postgres + pgvector)** | Optional durable cache + semantic cache | Blank config falls back to in-process cache. Persists the cost cache + semantic cache across restarts/replicas. Set `lakebase_endpoint` / `lakebase_host` / `lakebase_db` (see section below). |
-| 9 | **UC catalog + schema of agent-tool functions** | Optional tools-compression demo | Blank falls back to a sample set. Set `tools_catalog` / `tools_schema`. |
+| 5 | **Unity Catalog system tables** | Real usage and billed cost | Grant SP `SELECT` on `system.ai_gateway` (usage, external_model_spend) and `system.billing` (usage, list_prices). Metastore-admin action. |
+| 6 | **Usage tracking** | Cost / coding-agent / reliability data | **Automatic** for Unity Gateway model services: every call lands in `system.ai_gateway.usage` with no per-service toggle. Rows arrive with some delay. |
+| 7 | **On-behalf-of-user scopes + admin consent** | Governance writes (model-service rate limits, fallback destinations, `EXECUTE` grants) | Writes run as the signed-in admin, who needs `MANAGE` on the model service. Scopes are declared in `databricks.yml`; the admin consents once in-browser at first login. If a write fails with a scope error, add the scope your workspace requires for Unity Catalog model-service writes. |
+| 8 | **Unity Gateway budget** (account level) | Hard spend cap | Optional but recommended. See section 4. |
+| 9 | **Autoscaling Lakebase (Postgres + pgvector)** | Optional durable cache + semantic cache | Blank config falls back to in-process cache. Persists the cost cache + semantic cache across restarts/replicas. Set `lakebase_endpoint` / `lakebase_host` / `lakebase_db` (see section below). |
+| 10 | **UC catalog + schema of agent-tool functions** | Optional tools-compression demo | Blank falls back to a sample set. Set `tools_catalog` / `tools_schema`. |
 
-Items 1 to 7 cover the full live story. 8 and 9 are optional.
+Items 1 to 7 cover the full live story. 8 to 10 are optional.
+
+**Enforce Unity Gateway.** The app works with the workspace setting **Enforce Unity
+Gateway** turned on (the default in new workspaces): all inference goes to
+`/ai-gateway/mlflow/v1` with model-service names. Only the opt-in legacy adapter
+(`FINOPS_INFERENCE_PATH=legacy`) uses `databricks-*` serving endpoints, and enforcement
+rejects it. See the public
+[Migrate to Unity Gateway](https://docs.databricks.com/aws/en/ai-gateway/migrate-to-unity-gateway) guide.
 
 ---
 
@@ -40,37 +48,70 @@ Use that client id as `<APP_SP>` below.
 
 ## 3. Grants
 
-> **Recommended: attach resources instead of granting by hand.** The bundle can
-> attach the warehouse and the embedding endpoint as native app resources, which
-> auto-grants the app SP `CAN_USE` / `CAN_QUERY` at deploy time. Uncomment the
-> `resources:` block in the `prod` target of `databricks.yml` (set your warehouse
-> id) and those two grants below are handled for you. Attach only resources that
-> already exist; a blank or missing resource fails the deploy. The `dev` target
-> already uses this. System-table grants (metastore-level) still run as SQL.
+> **Recommended: attach the warehouse as an app resource.** The bundle can attach the
+> warehouse as a native app resource, which auto-grants the app SP `CAN_USE` at deploy
+> time (uncomment the `resources:` block in the `prod` target of `databricks.yml`; attach
+> only resources that already exist). Model-service `EXECUTE` grants and system-table
+> grants run as SQL / CLI below. A serving-endpoint `CAN_QUERY` attachment does not grant
+> Unity Gateway access.
 
 
 
 ### System tables (metastore admin)
 ```sql
 GRANT USE SCHEMA ON SCHEMA system.ai_gateway TO `<APP_SP>`;
-GRANT SELECT     ON SCHEMA system.ai_gateway TO `<APP_SP>`;
-GRANT USE SCHEMA ON SCHEMA system.serving    TO `<APP_SP>`;
-GRANT SELECT     ON SCHEMA system.serving    TO `<APP_SP>`;
--- only if you want billed-$ instead of rate-card $:
+GRANT SELECT     ON SCHEMA system.ai_gateway TO `<APP_SP>`;   -- usage, external_model_spend
 GRANT USE SCHEMA ON SCHEMA system.billing    TO `<APP_SP>`;
-GRANT SELECT     ON SCHEMA system.billing    TO `<APP_SP>`;
+GRANT SELECT     ON SCHEMA system.billing    TO `<APP_SP>`;   -- usage, list_prices (billed $)
 ```
+Without the `system.billing` grant the Cost tab still works, but it labels its numbers as
+a rate-card estimate (`costSource`) instead of billed list price. `system.serving` is no
+longer read.
 
 ### Warehouse (workspace admin or warehouse owner)
 Grant the app SP **CAN USE** on the warehouse referenced by `warehouse_id`
 (SQL Warehouses, select the warehouse, Permissions, add the SP as "Can use").
 
-### Serving endpoints (endpoint owner or admin)
-Grant the app SP **CAN_QUERY** on each pay-per-token endpoint you route to, and on the
-embedding endpoint. For the **governance write** controls (guardrails / rate limits /
-usage), the writes execute as the signed-in admin via on-behalf-of-user, so the admin
-just needs to consent to the `model-serving` scope at first login. (The app SP itself
-cannot be granted CAN_MANAGE on system-managed endpoints.)
+### Model services (service owner, or a principal with MANAGE)
+Grant the app SP `EXECUTE` on each model service it routes to and on the embedding
+service, plus `USE CATALOG` / `USE SCHEMA` on their parents. Serving-endpoint
+`CAN_QUERY` does **not** grant Unity Gateway access.
+
+```bash
+# parents (skip if the SP already has them)
+databricks grants update catalog system \
+  --json '{"changes":[{"principal":"<APP_SP>","add":["USE_CATALOG"]}]}' --profile <profile>
+databricks grants update schema system.ai \
+  --json '{"changes":[{"principal":"<APP_SP>","add":["USE_SCHEMA"]}]}' --profile <profile>
+
+# EXECUTE on each model service you route to, and on the embedding service
+for svc in system.ai.gpt-oss-20b system.ai.glm-5-3 system.ai.claude-opus-5 system.ai.gte-large-en; do
+  databricks grants update model_service "$svc" \
+    --json '{"changes":[{"principal":"<APP_SP>","add":["EXECUTE"]}]}' --profile <profile>
+done
+
+# check
+databricks grants get-effective model_service system.ai.gpt-oss-20b --principal "<APP_SP>" --profile <profile>
+```
+
+You can also grant from the app's admin view (`POST /api/governance/grant`, runs as you). Grant to an
+account-level group if several apps share access. Privilege changes can take a few
+minutes to apply.
+
+**Optional: a custom model service for fallbacks and your own limits.** `system.ai.*`
+services have a single destination. To have Unity Gateway fail over (for example a
+frontier primary with an open-model fallback), create a model service in your own
+catalog/schema with `config.routing.fallback.destinations`, add `config.rate_limits` and an
+inference table, tag it (service tags drive budgets and billing attribution), grant the SP
+`EXECUTE`, and add it to `config/models.yaml` with its rate. Set
+`FINOPS_MODEL_SERVICE_SCHEMAS=<catalog>.<schema>` so the app discovers it. See
+[Model services](https://docs.databricks.com/aws/en/ai-gateway/model-services) and
+[traffic splitting and fallbacks](https://docs.databricks.com/aws/en/ai-gateway/configure-traffic-splitting).
+
+Rate limits and fallbacks configured there are the source of truth. The app's own
+in-process rate limiter and fallback chain only run in demo mode, or in live mode when you
+set `FINOPS_APP_RATE_LIMIT=true` / `FINOPS_APP_FALLBACK=true`, and every receipt says which
+layer enforced the control.
 
 ### Lakebase durable cache + semantic cache (optional, Autoscaling tier)
 
@@ -96,7 +137,7 @@ databricks postgres create-role projects/intelligent-ai-finops/branches/producti
 
 **3. Enable pgvector + create the schema/tables, then grant the SP** (connect to the
 `databricks_postgres` DB as the instance owner; the semcache embedding dim matches
-`databricks-gte-large-en` = 1024):
+`system.ai.gte-large-en` = 1024):
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE SCHEMA IF NOT EXISTS finops;
@@ -118,23 +159,51 @@ attachment is needed** (that is the provisioned-tier mechanism). Verify with
 
 ---
 
-## 4. Point the registry at your endpoints
+## 4. Budgets: Unity Gateway hard cap + app tiering
 
-`config/models.yaml` is a curated registry with the FMAPI DBU rate card per model. In
-your workspace or region some may not exist. After deploy, call:
+Two layers, on purpose:
+
+- **Unity Gateway budget (hard cap).** An account admin creates a budget with resource
+  type **Unity Gateway**, scoped to your workspace and filtered by a **service tag** on the
+  model services this app routes to (for example `app=finops-router`). Request tags do not
+  affect which spend a budget counts. Configure an alert and, if you want a cap, a blocking
+  threshold. Blocking is enforced approximately and is not an exact cap on billed amounts.
+  Budgets alert and block; they do **not** downgrade traffic. See
+  [Budgets](https://docs.databricks.com/aws/en/ai-gateway/budgets).
+- **App budget tiering (app-enforced).** In the router policy, set `budget.capUsd` and the
+  downgrade / open-only thresholds. As spend approaches the cap the router lowers the
+  model-tier ceiling (Complex → Medium → Small) before anything blocks. Set the app's cap at
+  or below the Unity Gateway budget so the app downgrades first and the gateway blocks last.
+
+**Where the app reads spend.** If `FINOPS_ACCOUNT_ID` and `FINOPS_BUDGET_ID` are set and the
+app identity can call the account API, it reads the
+[Budget Spend Status API](https://docs.databricks.com/api/budgets/v1/budget-spend-status)
+(`GET /api/2.1/accounts/{account_id}/budget-spend-statuses/{budget_id}`), which only returns
+data for budgets with a blocking threshold. Otherwise it uses the last 30 days of billed spend
+from the system tables. The receipt's `budget.spendSource` says which one it used.
+
+---
+
+## 5. Point the registry at your model services
+
+`config/models.yaml` is a curated registry keyed on model-service names, with the FMAPI DBU
+rate card (routing estimates), `price_source`, and `lifecycle` per model. Retired models, and
+models past their `lifecycle.retires` date, are not loaded. At runtime the candidate set is
+intersected with the model services the app can see (`system.ai` plus
+`FINOPS_MODEL_SERVICE_SCHEMAS`). To check, call:
 
 ```
 GET /api/models/discover
 ```
 
-It returns `present` (registry models live here, routable), `missing` (in the registry
-but not deployed), and `extra` (live endpoints not in the registry, unpriced, flagged
-never priced). Trim `config/models.yaml` to your `present` set, and add any `extra`
-you want to route to together with its published DBU rate.
+It returns `present` (registry services visible here, routable), `missing` (in the registry
+but not visible to the app identity), and `extra` (visible services not in the registry,
+unpriced, flagged and never priced). Grant `EXECUTE` for anything `missing` you want, and add
+any `extra` service with its published DBU rate.
 
 ---
 
-## 5. Verify
+## 6. Verify
 
 Open the deployed app and hit:
 
@@ -143,8 +212,9 @@ GET /api/setup/readiness
 ```
 
 Every non-optional check should be green:
-warehouse configured, system tables readable, endpoints discovered, embedding reachable.
-Lakebase is optional. If anything is red, the response carries the exact fix.
+warehouse configured, system tables readable, model services discovered, embedding reachable.
+Billed cost (`system.billing`) and Lakebase are optional. If anything is red, the response
+carries the exact fix.
 
 If system-table grants are missing, `/api/cost/overview` returns `{"source":"demo", ...}`
 and the Cost tab shows synthesised data. The app never hard-fails.

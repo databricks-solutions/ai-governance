@@ -1,55 +1,249 @@
 """V2 cost datasource - REAL spend/usage from Unity Catalog system tables.
 
-The demo/AE app synthesises the Cost tab from an in-memory session. V2 instead
-reads the actual gateway/serving telemetry the workspace already collects:
+Cost (billed list-price USD) follows the Unity Gateway cost-observability recipe
+(https://docs.databricks.com/aws/en/ai-gateway/cost-observability):
 
-  - system.ai_gateway.usage        requests, tokens, latency, requester, model
-  - system.serving.endpoint_usage  (alternative request/latency source)
-  - system.billing.usage           actual billed DBUs (for true $, see note below)
+  - Databricks-hosted models: system.billing.usage rows with
+    billing_origin_product = 'MODEL_SERVING' and usage_metadata.ai_gateway.endpoint_name
+    set (the model-service name), joined to system.billing.list_prices on sku/cloud/unit
+    and the price window that contains usage_end_time; USD = usage_quantity x
+    pricing.effective_list.default. This is list price, not negotiated discounts.
+  - External models: system.ai_gateway.external_model_spend (already estimated USD).
 
-Cost here is derived as REAL token usage x the published DBU rate card (the same
-rates in config/models.yaml) - i.e. real usage priced with the known rate card,
-consistent with the rest of the app. For contract-accurate billed dollars, swap
-the per-model cost to a join against system.billing.usage x system.billing
-list_prices; the query shape is the same.
+Usage (requests, tokens, latency, requester) comes from system.ai_gateway.usage, which
+also carries `request_tags` for chargeback. Request tags never reach system.billing, so
+hosted-model chargeback by request tag ALLOCATES each model service's daily billed $ by
+the tag's share of that service's tokens; external-model chargeback reads
+custom_tags.request_tags directly.
 
-Runs the queries through a SQL warehouse using the Databricks App's service
-principal (the SDK picks up the app's ambient credentials). The App SP must have
-SELECT on the system schemas and USE on the warehouse - see V2_SETUP.md. If the
-warehouse or grants are missing, the caller falls back to demo mode so the app
-never hard-fails.
+DEMO-MODE FALLBACK (labelled): if system.billing can't be read (missing grant), spend
+falls back to real tokens x the published DBU rate card x FINOPS_DBU_TO_USD (default
+0.07) and every payload says so in `costSource`. The 0.07 default is never the primary
+source when billing is readable.
+
+Runs through a SQL warehouse as the Databricks App's service principal. The App SP needs
+SELECT on system.ai_gateway and system.billing and CAN USE on the warehouse - see
+docs/setup.md. Callers fall back to demo mode on any raise so the app never hard-fails.
 """
 from __future__ import annotations
 
 import os
+import re
 import time
 
 from . import models
+from .appconfig import DEMO_DBU_TO_USD
 
-_DBU_TO_USD_DEFAULT = 0.07
+_DBU_TO_USD_DEFAULT = DEMO_DBU_TO_USD  # labelled demo/estimate fallback only
 # Total budget for one statement (the API waits at most 50s per call, then we poll).
 _SQL_TIMEOUT_S = float(os.environ.get("FINOPS_SQL_TIMEOUT_S", "120"))
 
+COST_SOURCE_BILLING = "system.billing.usage x system.billing.list_prices + system.ai_gateway.external_model_spend"
+COST_SOURCE_ESTIMATE = "rate-card estimate (demo fallback: system.billing not readable)"
+
+_TAG_KEY = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+
+
+def _days(days) -> int:
+    d = int(days)
+    if d < 1 or d > 400:
+        raise ValueError("days must be between 1 and 400")
+    return d
+
+
+def _tag_key(key: str) -> str:
+    if not _TAG_KEY.match(key or ""):
+        raise ValueError(f"invalid tag key {key!r}")
+    return key
+
+
+# ---- SQL builders (pure, unit-tested offline) ------------------------------------
+
+def hosted_spend_sql(days: int) -> str:
+    """Billed list-price USD for Databricks-hosted models served by Unity Gateway."""
+    d = _days(days)
+    return f"""
+        SELECT 'databricks_hosted' AS model_source,
+               u.usage_date AS usage_date,
+               u.usage_metadata.ai_gateway.endpoint_name AS model_service_name,
+               u.usage_metadata.ai_gateway.destination_model AS destination_model,
+               u.identity_metadata.run_by AS requester,
+               u.custom_tags AS service_tags,
+               CAST(NULL AS MAP<STRING, STRING>) AS request_tags,
+               u.usage_quantity AS dbus,
+               u.usage_quantity * lp.pricing.effective_list.default AS usd
+        FROM system.billing.usage u
+        JOIN system.billing.list_prices lp
+          ON  u.sku_name   = lp.sku_name
+          AND u.cloud      = lp.cloud
+          AND u.usage_unit = lp.usage_unit
+          AND u.usage_end_time >= lp.price_start_time
+          AND (lp.price_end_time IS NULL OR u.usage_end_time < lp.price_end_time)
+        WHERE u.billing_origin_product = 'MODEL_SERVING'
+          AND u.usage_metadata.ai_gateway.endpoint_name IS NOT NULL
+          AND u.usage_unit = 'DBU'
+          AND lp.currency_code = 'USD'
+          AND u.usage_date >= current_date() - INTERVAL {d} DAYS"""
+
+
+def external_spend_sql(days: int) -> str:
+    """Estimated USD for external models routed through Unity Gateway."""
+    d = _days(days)
+    return f"""
+        SELECT 'external' AS model_source,
+               usage_date,
+               usage_metadata.endpoint_name AS model_service_name,
+               usage_metadata.model AS destination_model,
+               identity_metadata.run_by AS requester,
+               custom_tags.endpoint_tags AS service_tags,
+               custom_tags.request_tags AS request_tags,
+               CAST(NULL AS DECIMAL(38, 18)) AS dbus,
+               usage_quantity AS usd
+        FROM system.ai_gateway.external_model_spend
+        WHERE usage_date >= current_date() - INTERVAL {d} DAYS"""
+
+
+def spend_cte_sql(days: int) -> str:
+    """`all_spend` CTE: hosted + external, one row shape (per cost-observability docs)."""
+    return ("WITH all_spend AS (" + hosted_spend_sql(days)
+            + "\n        UNION ALL" + external_spend_sql(days) + "\n        )")
+
+
+def spend_by_model_sql(days: int) -> str:
+    return f"""{spend_cte_sql(days)}
+        SELECT destination_model AS model, model_service_name, model_source,
+               sum(usd) AS usd, sum(dbus) AS dbus
+        FROM all_spend
+        GROUP BY 1, 2, 3
+        ORDER BY usd DESC
+        LIMIT 100"""
+
+
+def spend_by_requester_sql(days: int) -> str:
+    return f"""{spend_cte_sql(days)}
+        SELECT requester AS user, sum(usd) AS usd
+        FROM all_spend
+        WHERE requester IS NOT NULL
+        GROUP BY 1
+        ORDER BY usd DESC
+        LIMIT 50"""
+
+
+def spend_daily_sql(days: int) -> str:
+    return f"""{spend_cte_sql(days)}
+        SELECT usage_date AS d, model_source, sum(usd) AS usd
+        FROM all_spend
+        GROUP BY 1, 2
+        ORDER BY 1"""
+
+
+def chargeback_by_request_tag_sql(days: int, tag_key: str = "project") -> str:
+    """Chargeback by a REQUEST tag. External spend uses its own request tags; hosted
+    spend (billing has no request tags) is allocated per model service per day by the
+    tag value's share of that service's tokens in system.ai_gateway.usage."""
+    d = _days(days)
+    k = _tag_key(tag_key)
+    return f"""
+        WITH tok AS (
+          SELECT date(event_time) AS d, service_name,
+                 coalesce(request_tags['{k}'], '(untagged)') AS tag,
+                 sum(coalesce(total_tokens, 0)) AS t,
+                 count(*) AS requests
+          FROM system.ai_gateway.usage
+          WHERE event_time >= current_date() - INTERVAL {d} DAYS
+            AND service_type = 'MODEL_SERVICE'
+            AND status_code < 300
+          GROUP BY 1, 2, 3
+        ),
+        share AS (
+          SELECT d, service_name, tag, requests,
+                 t / nullif(sum(t) OVER (PARTITION BY d, service_name), 0) AS frac
+          FROM tok
+        ),
+        hosted AS (
+          SELECT usage_date AS d, model_service_name AS service_name, sum(usd) AS usd
+          FROM ({hosted_spend_sql(days)}) h
+          GROUP BY 1, 2
+        ),
+        hosted_alloc AS (
+          SELECT s.tag, sum(coalesce(s.frac, 0) * h.usd) AS usd, sum(s.requests) AS requests
+          FROM share s JOIN hosted h ON s.d = h.d AND s.service_name = h.service_name
+          GROUP BY 1
+        ),
+        ext AS (
+          SELECT coalesce(request_tags['{k}'], '(untagged)') AS tag, sum(usd) AS usd
+          FROM ({external_spend_sql(days)}) e
+          GROUP BY 1
+        )
+        SELECT coalesce(h.tag, e.tag) AS tag,
+               coalesce(h.usd, 0) AS hosted_usd_allocated,
+               coalesce(e.usd, 0) AS external_usd,
+               coalesce(h.usd, 0) + coalesce(e.usd, 0) AS usd,
+               coalesce(h.requests, 0) AS requests
+        FROM hosted_alloc h FULL OUTER JOIN ext e ON h.tag = e.tag
+        ORDER BY usd DESC
+        LIMIT 50"""
+
+
+def usage_by_model_sql(days: int) -> str:
+    d = _days(days)
+    return f"""
+        SELECT destination_model AS model,
+               count(*) AS requests,
+               sum(coalesce(input_tokens,0)) AS in_tok,
+               sum(coalesce(output_tokens,0)) AS out_tok,
+               avg(latency_ms) AS avg_latency_ms,
+               percentile(latency_ms, 0.5) AS p50_latency_ms,
+               percentile(latency_ms, 0.95) AS p95_latency_ms
+        FROM system.ai_gateway.usage
+        WHERE {_usage_window(d)} AND destination_model IS NOT NULL
+        GROUP BY 1 ORDER BY requests DESC LIMIT 100"""
+
+
+def _usage_window(d: int) -> str:
+    return f"event_time >= now() - INTERVAL {d} DAYS AND status_code < 300"
+
+
+# ---- model-name helpers ----------------------------------------------------------
+
+def _norm_model(name: str) -> str:
+    n = (name or "").lower()
+    for p in ("system.ai.", "databricks-"):
+        if n.startswith(p):
+            n = n[len(p):]
+    return n
+
+
+def _match(model_name: str):
+    n = _norm_model(model_name)
+    for m in models.registry():
+        if _norm_model(m.id) == n or m.short.lower() == n:
+            return m
+    return None
+
 
 def _tier_for(model_name: str) -> str:
-    """Resolve a serving/gateway model name to a registry tier, by id/short match
+    """Resolve a gateway/billing model name to a registry tier, by id/short match
     then a name heuristic for anything not in the curated registry."""
-    name = (model_name or "").lower()
-    for m in models.registry():
-        if m.id.lower() == name or m.short.lower() == name or m.short.lower() in name:
-            return m.tier
+    m = _match(model_name)
+    if m is not None:
+        return m.tier
+    name = _norm_model(model_name)
+    for r in models.registry():
+        if r.short.lower() in name:
+            return r.tier
     if any(k in name for k in ("claude", "gpt-5", "gemini", "opus", "sonnet")):
         return "frontier"
-    if any(k in name for k in ("120b", "70b", "maverick", "qwen3-next", "glm", "deepseek-v4-pro")):
+    if any(k in name for k in ("120b", "70b", "maverick", "qwen3-next", "glm")):
         return "large-oss"
     return "small-oss"
 
 
 def _cost_usd(model_name: str, in_tok: int, out_tok: int, dbu_to_usd: float) -> float:
-    """Real tokens x published DBU rate card. Falls back to the tier's cheapest
-    registry model when the exact model isn't in the registry."""
-    name = (model_name or "").lower()
-    m = next((x for x in models.registry() if x.id.lower() == name or x.short.lower() == name), None)
+    """ESTIMATE: real tokens x published DBU rate card x $/DBU. Used for per-request
+    receipts, counterfactual repricing, and the labelled demo fallback - not for billed
+    spend when system.billing is readable."""
+    m = _match(model_name)
     if m is None:
         tier = _tier_for(model_name)
         cands = [x for x in models.registry() if x.tier == tier]
@@ -93,30 +287,26 @@ def _run(warehouse_id: str, sql: str) -> list[dict]:
     return [dict(zip(cols, row)) for row in result.data_array]
 
 
-def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float | None = None) -> dict:
-    """Real cost/usage overview for the Cost tab, shaped like the demo aggregates:
-    totals, byModel, byTier, byUser, byGroup, daily. Raises on any failure so the
-    caller can fall back to demo."""
-    d2u = dbu_to_usd if dbu_to_usd is not None else float(os.environ.get("FINOPS_DBU_TO_USD", _DBU_TO_USD_DEFAULT))
-    win = f"event_time >= now() - INTERVAL {int(days)} DAYS AND status_code < 300"
+def _safe(warehouse_id: str, sql: str):
+    """Run a query, returning (rows, None) or (None, error) instead of raising - used
+    for the billing/external-spend queries, which need an optional grant."""
+    try:
+        return _run(warehouse_id, sql), None
+    except Exception as e:  # noqa: BLE001
+        return None, str(e)[:200]
 
-    # The four aggregates are independent full scans of system.ai_gateway.usage, so
-    # run them CONCURRENTLY (one warehouse, four parallel statements) instead of
-    # sequentially - this is the dominant latency of the Cost tab, and on a cold
-    # serverless warehouse they now share one start-up wait instead of four.
-    from concurrent.futures import ThreadPoolExecutor
-    q_by_model = f"""
-        SELECT destination_model AS model,
-               count(*) AS requests,
-               sum(coalesce(input_tokens,0)) AS in_tok,
-               sum(coalesce(output_tokens,0)) AS out_tok,
-               avg(latency_ms) AS avg_latency_ms,
-               percentile(latency_ms, 0.5) AS p50_latency_ms,
-               percentile(latency_ms, 0.95) AS p95_latency_ms
-        FROM system.ai_gateway.usage
-        WHERE {win} AND destination_model IS NOT NULL
-        GROUP BY 1 ORDER BY requests DESC LIMIT 50
-    """
+
+def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float | None = None,
+                           chargeback_tag: str | None = None) -> dict:
+    """Real cost/usage overview for the Cost tab: totals, byModel, byTier, byUser,
+    byGroup, daily, recent, chargeback, counterfactual. Billed cost from system.billing
+    (+ external_model_spend); usage from system.ai_gateway.usage. Raises if the usage
+    table can't be read so the caller falls back to demo."""
+    days = _days(days)
+    est_d2u = dbu_to_usd if dbu_to_usd is not None else float(os.environ.get("FINOPS_DBU_TO_USD", _DBU_TO_USD_DEFAULT))
+    tag_key = _tag_key(chargeback_tag or os.environ.get("FINOPS_CHARGEBACK_TAG", "project"))
+    win = _usage_window(days)
+
     q_by_user = f"""
         SELECT requester AS user, requester_type AS kind,
                count(*) AS requests,
@@ -135,37 +325,69 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         GROUP BY 1 ORDER BY 1
     """
     q_recent = f"""
-        SELECT event_time, requester, destination_model,
+        SELECT event_time, requester, destination_model, service_name,
                coalesce(input_tokens,0) AS in_tok, coalesce(output_tokens,0) AS out_tok, latency_ms
         FROM system.ai_gateway.usage
         WHERE {win} AND destination_model IS NOT NULL
         ORDER BY event_time DESC LIMIT 25
     """
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        f_model = ex.submit(_run, warehouse_id, q_by_model)
+    # Independent scans run concurrently on one warehouse (shared cold-start wait).
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        f_model = ex.submit(_run, warehouse_id, usage_by_model_sql(days))
         f_user = ex.submit(_run, warehouse_id, q_by_user)
         f_daily = ex.submit(_run, warehouse_id, q_daily)
         f_recent = ex.submit(_run, warehouse_id, q_recent)
+        f_sp_model = ex.submit(_safe, warehouse_id, spend_by_model_sql(days))
+        f_sp_user = ex.submit(_safe, warehouse_id, spend_by_requester_sql(days))
+        f_sp_daily = ex.submit(_safe, warehouse_id, spend_daily_sql(days))
+        f_cb = ex.submit(_safe, warehouse_id, chargeback_by_request_tag_sql(days, tag_key))
         by_model_rows = f_model.result()
         by_user_rows = f_user.result()
         daily_rows = f_daily.result()
         recent_rows = f_recent.result()
+        sp_model, sp_err = f_sp_model.result()
+        sp_user, _ = f_sp_user.result()
+        sp_daily, _ = f_sp_daily.result()
+        cb_rows, cb_err = f_cb.result()
 
-    # Price each model's real tokens with the rate card; roll up to tiers + totals.
-    # Reference models for the savings math: cheapest frontier (the "route
-    # everything to a frontier model" baseline), cheapest large/small OSS (what the
-    # frontier traffic WOULD cost if it had been routed down).
+    billed = sp_model is not None
+    cost_source = COST_SOURCE_BILLING if billed else COST_SOURCE_ESTIMATE
+
+    # Billed $ by model (hosted + external), keyed on the normalised destination model.
+    billed_by_model: dict[str, float] = {}
+    hosted_usd = external_usd = hosted_dbus = 0.0
+    for r in sp_model or []:
+        usd = float(r.get("usd") or 0)
+        key = _norm_model(r.get("model") or r.get("model_service_name") or "")
+        billed_by_model[key] = billed_by_model.get(key, 0.0) + usd
+        if r.get("model_source") == "external":
+            external_usd += usd
+        else:
+            hosted_usd += usd
+            hosted_dbus += float(r.get("dbus") or 0)
+    # Effective list $/DBU observed in billing - used for the counterfactual repricing so
+    # it matches the bill. Falls back to the labelled estimate only if billing is absent.
+    d2u = (hosted_usd / hosted_dbus) if hosted_dbus > 0 else est_d2u
+    d2u_source = "system.billing.list_prices (effective)" if hosted_dbus > 0 else "FINOPS_DBU_TO_USD estimate"
+
     fm = models.cheapest_of_tier("frontier")
     lg = min((m for m in models.registry() if m.tier == "large-oss"), key=lambda m: m.dbu_out_per_1m, default=fm)
     sm = min((m for m in models.registry() if m.tier == "small-oss"), key=lambda m: 800 * m.dbu_in_per_1m + 400 * m.dbu_out_per_1m, default=fm)
 
     by_model = []
     by_tier = {t: {"cost": 0.0, "count": 0, "in_tok": 0, "out_tok": 0} for t in ("small-oss", "large-oss", "frontier")}
-    total_cost = total_req = 0
+    total_req = 0
+    seen_billed: set[str] = set()
     for r in by_model_rows:
         it, ot, req = int(r["in_tok"] or 0), int(r["out_tok"] or 0), int(r["requests"] or 0)
         tier = _tier_for(r["model"])
-        cost = _cost_usd(r["model"], it, ot, d2u)
+        key = _norm_model(r["model"])
+        if billed:
+            cost = billed_by_model.get(key, 0.0)
+            seen_billed.add(key)
+        else:
+            cost = _cost_usd(r["model"], it, ot, est_d2u)
         by_model.append({"model": r["model"], "tier": tier, "cost": cost, "count": req,
                          "avgLatencyMs": float(r["avg_latency_ms"] or 0),
                          "p50LatencyMs": float(r.get("p50_latency_ms") or 0),
@@ -174,44 +396,45 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         by_tier[tier]["count"] += req
         by_tier[tier]["in_tok"] += it
         by_tier[tier]["out_tok"] += ot
-        total_cost += cost
         total_req += req
+    # Billed models with no usage rows in the window (billing lags differently) still count.
+    for key, usd in billed_by_model.items():
+        if key and key not in seen_billed and usd:
+            tier = _tier_for(key)
+            by_model.append({"model": key, "tier": tier, "cost": usd, "count": 0,
+                             "avgLatencyMs": 0.0, "p50LatencyMs": 0.0, "p95LatencyMs": 0.0})
+            by_tier[tier]["cost"] += usd
+    total_cost = (hosted_usd + external_usd) if billed else sum(t["cost"] for t in by_tier.values())
     frontier_in = by_tier["frontier"]["in_tok"]
     frontier_out = by_tier["frontier"]["out_tok"]
-    _ = fm  # fm reserved as the frontier reference; opportunity math uses downroute below
 
     def _group_of(user: str) -> str:
         # First-cut group attribution from the requester's email domain; true group
         # membership would join system.access / SCIM identity data.
         return user.split("@")[-1] if user and "@" in user else "service-principal"
 
+    billed_by_user = {r["user"]: float(r.get("usd") or 0) for r in (sp_user or [])}
     by_user = [{"user": r["user"], "group": _group_of(r["user"]), "kind": r["kind"],
-                "cost": _cost_usd_from_row(r, d2u), "count": int(r["requests"] or 0)} for r in by_user_rows]
+                "cost": billed_by_user.get(r["user"], 0.0) if billed else _cost_usd_from_row(r, est_d2u),
+                "count": int(r["requests"] or 0)} for r in by_user_rows]
     groups: dict[str, dict] = {}
     for u in by_user:
         g = groups.setdefault(u["group"], {"group": u["group"], "cost": 0.0, "count": 0})
         g["cost"] += u["cost"]; g["count"] += u["count"]
     by_group = sorted(groups.values(), key=lambda x: -x["cost"])
 
-    # What the frontier traffic would have cost on OSS (same tokens, cheaper rate) -
-    # the "routine asks over-used the frontier" retrospective.
     frontier_spend = by_tier["frontier"]["cost"]
     if_large = (frontier_in / 1e6) * lg.dbu_in_per_1m * d2u + (frontier_out / 1e6) * lg.dbu_out_per_1m * d2u
     if_small = (frontier_in / 1e6) * sm.dbu_in_per_1m * d2u + (frontier_out / 1e6) * sm.dbu_out_per_1m * d2u
 
-    # Recent requests for the activity log (fetched concurrently above).
+    # Per-request $ on the activity log is always an estimate (billing is hourly, not per request).
     recent = [{"ts": str(r["event_time"]), "user": r["requester"], "model": r["destination_model"],
+               "service": r.get("service_name"),
                "tier": _tier_for(r["destination_model"]),
                "costUsd": _cost_usd(r["destination_model"], int(r["in_tok"] or 0), int(r["out_tok"] or 0), d2u),
+               "costEstimated": True,
                "latencyMs": float(r["latency_ms"] or 0)} for r in recent_rows]
 
-    # ---- Counterfactual: replay THIS real traffic through the router ----------
-    # For each tier, reprice the tier's REAL tokens at (a) the cheapest model IN
-    # that tier (a provable floor - "you paid for the priciest model in a tier a
-    # cheaper one in the SAME tier would have cleared") and (b) the cheapest model
-    # in the tier BELOW (the routed-down projection). The frontend blends these by
-    # a user-set downgrade fraction, so the savings number is computed on the
-    # customer's OWN bill, not a synthetic session.
     def _cheapest_in_tier(tier: str, it: int, ot: int):
         cands = [m for m in models.registry() if m.tier == tier]
         if not cands:
@@ -234,17 +457,36 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
             "tierBelowCost": below_cost, "tierBelowModel": below_model,
         })
 
+    chargeback = [{"tag": r.get("tag"), "usd": float(r.get("usd") or 0),
+                   "hostedUsdAllocated": float(r.get("hosted_usd_allocated") or 0),
+                   "externalUsd": float(r.get("external_usd") or 0),
+                   "requests": int(r.get("requests") or 0)} for r in (cb_rows or [])]
+
+    daily_spend: dict[str, dict] = {}
+    for r in sp_daily or []:
+        dd = daily_spend.setdefault(str(r["d"]), {"hosted": 0.0, "external": 0.0})
+        dd["external" if r.get("model_source") == "external" else "hosted"] += float(r.get("usd") or 0)
+
     frontier_req = by_tier["frontier"]["count"]
     smaller_req = total_req - frontier_req
     return {
         "source": "system_tables",
+        "costSource": cost_source,
+        "costSourceError": None if billed else sp_err,
         "windowDays": days,
-        "totals": {"spendUsd": total_cost, "requests": total_req},
+        "totals": {"spendUsd": total_cost, "requests": total_req,
+                   "hostedUsd": hosted_usd if billed else None,
+                   "externalUsd": external_usd if billed else None},
         "byModel": sorted(by_model, key=lambda x: -x["cost"]),
         "byTier": [{"tier": t, **v} for t, v in by_tier.items()],
         "byUser": by_user,
         "byGroup": by_group,
-        "daily": [{"date": str(r["d"]), "requests": int(r["requests"] or 0), "users": int(r["users"] or 0)} for r in daily_rows],
+        "chargeback": {"tagKey": tag_key, "rows": chargeback,
+                       "method": "external: request tags; hosted: billed $ allocated by token share per model service per day",
+                       "error": cb_err},
+        "daily": [{"date": str(r["d"]), "requests": int(r["requests"] or 0), "users": int(r["users"] or 0),
+                   "spendUsd": round(sum(daily_spend.get(str(r["d"]), {}).values()), 6) if billed else None}
+                  for r in daily_rows],
         "recent": recent,
         "frontierShare": {"frontier": frontier_req, "smaller": smaller_req,
                           "smallerPct": round(smaller_req / total_req * 100) if total_req else 0},
@@ -257,12 +499,12 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         },
         "counterfactual": {
             "dbuToUsd": d2u,
+            "dbuToUsdSource": d2u_source,
             "windowDays": days,
             "actualTotalUsd": total_cost,
             "tiers": cf_tiers,
-            # Default downgrade fractions per tier - the share of that tier's traffic
-            # a model one tier down clears at equal quality (the "~90% clear the bar"
-            # thesis, applied conservatively). User-adjustable in the UI.
+            # Default downgrade fractions per tier - the share of that tier's traffic a
+            # model one tier down clears at equal quality. User-adjustable in the UI.
             "defaults": {"frontier": 0.7, "large-oss": 0.6, "small-oss": 0.0},
         },
     }
