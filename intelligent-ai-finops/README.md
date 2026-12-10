@@ -26,7 +26,7 @@ failing, so the app always runs.
 
 | Mode | Set | What you get | Setup needed |
 |---|---|---|---|
-| **Live** (default) | `demo_mode=false` | Real Model Serving answers/tokens/latency, real judge, real system-table cost data | Endpoints + warehouse + grants (see [V2_SETUP.md](V2_SETUP.md)) |
+| **Live** (default) | `demo_mode=false` | Real Model Serving answers/tokens/latency, real judge, real system-table cost data | Endpoints + warehouse + grants (see [setup.md](docs/setup.md)) |
 | **Demo** | `demo_mode=true` | Synthesised numbers + placeholder answers, prices still the real rate card | Nothing. Runs on any workspace, offline |
 
 Live mode is the shipped default. Anything not yet configured degrades to demo for
@@ -47,7 +47,7 @@ To deploy into a workspace you need:
 - **Python** >= 3.11 (only for running locally; the deployed app uses the Apps runtime,
   which pip-installs `requirements.txt` for you, no manual install in the workspace).
 - Permission to **create a Databricks App** in the target workspace.
-- For **live mode**, the Databricks features in [V2_SETUP.md](V2_SETUP.md): Model Serving
+- For **live mode**, the Databricks features in [setup.md](docs/setup.md): Model Serving
   endpoints, an embedding endpoint, a serverless SQL warehouse, and the system-table
   grants. The app self-checks all of these at `/api/setup/readiness`.
 
@@ -140,6 +140,8 @@ on the embedding endpoint (best-effort), runs `/api/setup/readiness`, and posts 
 databricks bundle deploy -t prod --profile <your-profile>
 databricks bundle run  intelligent_ai_finops_v2 -t prod --profile <your-profile>
 ```
+The bundle build step runs `build.sh` and requires bash (WSL or Git Bash on Windows).
+
 `bundle deploy` runs `npm ci && npm run build`, fails if `dist/index.html` is missing,
 and uploads `dist/` (index.html and
 assets together) plus the backend, and `bundle run` starts the app and installs the
@@ -148,8 +150,10 @@ Then apply the grants in [setup.md](docs/setup.md) and open `/api/setup/readines
 confirm every check is green.
 
 Development uses `-t dev` and a per-user app name. Override `app_name` with
-`--var app_name=finops-your-name` if the default exceeds 30 characters or collides;
-use lowercase letters, digits, and hyphens. Production keeps `intelligent-ai-finops-v2`.
+`--var app_name=finops-your-name` if the default exceeds 30 characters or collides.
+Service-principal dev deploys should also pass `--var app_name=finops-your-sp`, since
+the generated default can exceed the 30-character limit. Use lowercase letters, digits,
+and hyphens. Production keeps `intelligent-ai-finops-v2`.
 
 ### Deploy manually (without a bundle)
 ```bash

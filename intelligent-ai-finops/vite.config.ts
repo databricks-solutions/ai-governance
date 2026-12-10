@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // Frontend builds to ./dist, which FastAPI serves as static files in production.
-// In dev, /api and /v1 is proxied to the FastAPI process on :8000.
+// In dev, /api and /v1 are proxied to the FastAPI process on :8000.
 export default defineConfig({
   plugins: [react()],
   build: { outDir: 'dist', sourcemap: true },
