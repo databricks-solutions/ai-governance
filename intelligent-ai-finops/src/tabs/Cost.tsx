@@ -46,6 +46,10 @@ interface CostOverview {
   byTier: { tier: Tier; cost: number; count: number }[];
   byUser: { user: string; group: string; cost: number; count: number }[];
   byGroup: { group: string; cost: number; count: number }[];
+  // Request-tag chargeback (datasource.chargeback_by_request_tag_sql). Hosted $ is a
+  // token-share approximation per service/day; external $ uses its own request tags.
+  chargeback?: { tagKey: string; method?: string; error?: string | null;
+    rows: { tag: string; usd: number; hostedUsdAllocated: number; externalUsd: number; requests: number }[] };
   daily: { date: string; requests: number; users: number }[];
   recent: { ts: string; user: string; model: string; tier: Tier; costUsd: number; latencyMs: number }[];
   frontierShare: { frontier: number; smaller: number; smallerPct: number };
@@ -101,9 +105,17 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
   const dr = data.frontierDownroute, fs = data.frontierShare;
   const potentialSaved = Math.max(0, dr.frontierSpendUsd - dr.ifLargeUsd);
   const maxModelCost = Math.max(...data.byModel.map((m) => m.cost), 1e-9);
-  const maxGroupCost = Math.max(...data.byGroup.map((g) => g.cost), 1e-9);
   const maxUserCost = Math.max(...data.byUser.map((u) => u.cost), 1e-9);
-  const totalGroupCost = data.byGroup.reduce((s, g) => s + g.cost, 0) || 1e-9;
+  // Chargeback: request-tag attribution is primary. The email-domain grouping is only a
+  // labelled fallback for workspaces whose traffic carries no request tags yet.
+  const cb = data.chargeback;
+  const tagged = (cb?.rows ?? []).filter((r) => r.tag && r.tag !== '(untagged)' && r.usd > 0);
+  const useTags = tagged.length > 0;
+  const cbRows: { key: string; cost: number; count: number }[] = useTags
+    ? (cb?.rows ?? []).map((r) => ({ key: r.tag, cost: r.usd, count: r.requests }))
+    : data.byGroup.map((g) => ({ key: g.group, cost: g.cost, count: g.count }));
+  const maxGroupCost = Math.max(...cbRows.map((g) => g.cost), 1e-9);
+  const totalGroupCost = cbRows.reduce((s, g) => s + g.cost, 0) || 1e-9;
 
   // Spend-anomaly detection: flag the latest day if its request volume is a
   // statistical outlier vs the trailing mean (z-score >= 2 and >25% above).
@@ -210,14 +222,18 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
         </div>
         {/* Chargeback / showback - who the spend is attributed to */}
         <div className="mt-4 rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/10">
-          <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Chargeback · spend by team &amp; user</div>
+          <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Chargeback · spend by request tag &amp; user</div>
           <div className="grid grid-cols-2 gap-5 max-[760px]:grid-cols-1">
             <div>
-              <div className={`${LBL} mb-2`}>Teams (showback)</div>
+              <div className={`${LBL} mb-2`}>
+                {useTags
+                  ? <>By request tag <span className="num normal-case text-white/70">{cb?.tagKey}</span></>
+                  : <>By email domain <span className="normal-case text-[#E3B876]">(fallback: no request tags found)</span></>}
+              </div>
               <div className="flex flex-col gap-2.5">
-                {data.byGroup.slice(0, 6).map((g) => (
-                  <div key={g.group}>
-                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{g.group}</span><span className="num text-white/70">{usd(g.cost)} · {Math.round((g.cost / totalGroupCost) * 100)}% · {num0(g.count)}×</span></div>
+                {cbRows.slice(0, 6).map((g) => (
+                  <div key={g.key}>
+                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{g.key}</span><span className="num text-white/70">{usd(g.cost)} · {Math.round((g.cost / totalGroupCost) * 100)}% · {num0(g.count)}×</span></div>
                     <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-[#7FB6F2]" style={{ width: `${(g.cost / maxGroupCost) * 100}%` }} /></div>
                   </div>
                 ))}
@@ -235,6 +251,11 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
               </div>
             </div>
           </div>
+          <p className="num mt-3 text-[10.5px] leading-[1.5] text-white/40">
+            {useTags
+              ? <>Attributed by the <span className="text-white/55">{cb?.tagKey}</span> request tag. Hosted-model chargeback is a <b className="text-white/55">token-share approximation</b>: billing rows carry no request tags, so each model service's daily billed $ is split by each tag's share of its tokens. External-model spend uses its own request tags.</>
+              : <>No request-tagged spend in this window{cb?.error ? ' (request-tag chargeback unavailable)' : ''}, so teams fall back to the requester's email domain. Send the <span className="text-white/55">Databricks-Ai-Gateway-Request-Tags</span> header to attribute spend by project or team.</>}
+          </p>
         </div>
       </section>
 
@@ -990,7 +1011,11 @@ function CodingAgents({ days }: { days: number }) {
               </div>
             </div>
             <p className="num mt-3 text-[10.5px] leading-[1.5] text-white/40">
-              Agent from <span className="text-white/55">system.ai_gateway.usage.session_metadata.coding_agent</span> (recorded by Unity Gateway, no user_agent parsing). Cost: {data?.costSource ?? 'system.billing, allocated by token share'}. Per-developer rows cover coding-agent traffic.
+              Agent from <span className="text-white/55">system.ai_gateway.usage.session_metadata.coding_agent</span> (recorded by Unity Gateway, no user_agent parsing). Cost: {data?.costSource ?? 'system.billing, allocated by token share'} - a token-share approximation, since billing rows carry no session metadata. Per-developer rows cover coding-agent traffic.
+              {data?.billedSpend && (data.billedSpend.unattributedHostedUsd + data.billedSpend.unattributedExternalUsd) > 0 && (
+                <> Unattributed (no matching usage rows): <span className="text-[#E3B876]">{usd(data.billedSpend.unattributedHostedUsd)} hosted · {usd(data.billedSpend.unattributedExternalUsd)} external</span>.</>
+              )}
+              {data?.externalCost === 'unsupported in estimate mode' && <> External-model cost is not included in estimate mode.</>}
             </p>
           </>
         )}

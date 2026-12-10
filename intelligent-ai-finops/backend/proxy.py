@@ -161,8 +161,15 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
                 candidates.append(m)
         if not candidates:
             candidates = models.registry()
-        # Intersect with the model services this workspace actually exposes.
-        candidates = models.available_registry(candidates)
+    # Intersect with the model services this workspace actually exposes. A failed
+    # discovery keeps the configured list (labelled); a successful discovery that matches
+    # nothing is a clear error rather than a call to an unavailable service.
+    try:
+        candidates, candidate_source = models.availability(candidates)
+    except models.NoAvailableModelService as e:
+        raise ProxyError(503, str(e), "no_available_model_service",
+                         {"requestedModel": requested_model or "finops-auto",
+                          "candidateSource": models.AVAIL_DISCOVERED})
 
     # ---- Prompt text (last user turn, plus everything for classification) ----
     user_turns = [m for m in messages if m.get("role") == "user"]
@@ -460,6 +467,7 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
             "from": fb_from,
         } if fb_requested else None,
         "inferencePath": "legacy-serving-endpoints" if ug.legacy_mode() else "unity-gateway",
+        "candidateSource": candidate_source,
         "budget": budget_info,
         "optimization": {
             "enabled": True, "mode": "shape", "targetWords": opt_words,

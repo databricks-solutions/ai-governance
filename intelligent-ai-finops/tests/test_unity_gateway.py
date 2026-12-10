@@ -7,12 +7,21 @@ model-service governance payloads, and budget spend-status parsing. No workspace
 WorkspaceClient, requests.post and the SQL runner are faked.
 """
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
 
-from backend import (appconfig, budgets, codingagents, datasource, governance, models, proxy,
-                     semcache)
+from backend import (
+    appconfig,
+    budgets,
+    codingagents,
+    datasource,
+    governance,
+    models,
+    proxy,
+    semcache,
+)
 from backend import unitygateway as ug
 
 HOST = "https://example.cloud.databricks.com"
@@ -115,7 +124,7 @@ def _live_cfg(monkeypatch):
     cfg = {**appconfig.load_config(), "demoMode": False}
     monkeypatch.setattr(proxy, "load_config", lambda: cfg)
     monkeypatch.setattr(models, "load_config", lambda: cfg)
-    monkeypatch.setattr(proxy, "_saved_policy", lambda: {})
+    monkeypatch.setattr(proxy, "_saved_policy", dict)
     monkeypatch.setattr(ug, "available_services", lambda: None)
 
 
@@ -213,8 +222,43 @@ def test_available_registry_intersects_discovered_services(monkeypatch):
     monkeypatch.setattr(models, "load_config", lambda: cfg)
     monkeypatch.setattr(ug, "available_services", lambda: {"system.ai.gpt-oss-20b", "system.ai.kimi-k3"})
     assert {m.id for m in models.available_registry()} == {"system.ai.gpt-oss-20b", "system.ai.kimi-k3"}
-    monkeypatch.setattr(ug, "available_services", lambda: None)  # discovery outage: no filtering
-    assert len(models.available_registry()) == len(models.registry())
+    monkeypatch.setattr(ug, "available_services", lambda: None)  # discovery outage: kept + labelled
+    ms, label = models.availability()
+    assert len(ms) == len(models.registry()) and label == models.AVAIL_UNVERIFIED
+
+
+@pytest.mark.parametrize("discovered", [set(), {"system.ai.not-in-registry", "main.x.other"}],
+                         ids=["empty", "disjoint"])
+def test_discovery_with_no_matches_is_an_error(monkeypatch, discovered):
+    cfg = {**appconfig.load_config(), "demoMode": False}
+    monkeypatch.setattr(models, "load_config", lambda: cfg)
+    monkeypatch.setattr(ug, "available_services", lambda: discovered)
+    with pytest.raises(models.NoAvailableModelService, match="No available model service"):
+        models.availability()
+
+
+@pytest.mark.parametrize("discovered", [set(), {"main.x.other"}], ids=["empty", "disjoint"])
+def test_proxy_and_gateway_report_no_available_service(fake_http, monkeypatch, discovered):
+    _live_cfg(monkeypatch)
+    monkeypatch.setattr(ug, "available_services", lambda: discovered)
+    msgs = [{"role": "user", "content": "hi"}]
+    with pytest.raises(proxy.ProxyError) as ei:
+        proxy.serve(msgs, options={"semanticCache": {"enabled": False}})
+    assert ei.value.status == 503 and ei.value.code == "no_available_model_service"
+    with pytest.raises(proxy.ProxyError):
+        proxy.serve(msgs, requested_model="system.ai.gpt-oss-20b",
+                    options={"semanticCache": {"enabled": False}})
+    from backend import gateway
+    out = gateway.run(["system.ai.gpt-oss-20b"], [], prompt="hi", demo=False)
+    assert out["code"] == "no_available_model_service"
+    assert fake_http.calls == []  # nothing was sent to an unavailable service
+
+
+def test_discovery_failure_is_labelled_on_receipt(fake_http, monkeypatch):
+    _live_cfg(monkeypatch)  # available_services -> None
+    _, finops = proxy.serve([{"role": "user", "content": "hi"}],
+                            options={"semanticCache": {"enabled": False}, "complexity": 5})
+    assert finops["candidateSource"] == models.AVAIL_UNVERIFIED
 
 
 def test_list_model_services_paginates():
@@ -290,9 +334,68 @@ def test_coding_agent_sql_uses_session_metadata():
     assert "session_metadata.coding_agent" in spend and "system.billing.usage" in spend
     assert codingagents.agent_label("claude_code") == ("Claude Code", True)
     assert codingagents.agent_label(None)[1] is False
+    # External spend is attributed too, and provider-service traffic counts for the share.
+    assert "system.ai_gateway.external_model_spend" in spend and "UNION ALL" in spend
+    assert "'MODEL_PROVIDER_SERVICE'" in spend
 
 
-def _fake_runner(billing_ok=True):
+def _coding_runner(spend_rows, totals, billing_ok=True):
+    """Fake warehouse for codingagents: external-only usage (an external-backed model service)."""
+    usage = [{"coding_agent": "claude_code", "surface": "cli", "model": "claude-ext", "requester": "dev@x.com",
+              "requests": 4, "sessions": 2, "in_tok": 800, "out_tok": 200, "avg_latency_ms": 900}]
+
+    def run(_wh, sql):
+        s = _squash(sql)
+        if "spend_groups" in s or "WITH tok AS" in s:
+            if not billing_ok:
+                raise RuntimeError("PERMISSION_DENIED: system.billing")
+            return totals if "spend_groups" in s else spend_rows
+        return usage
+    return run
+
+
+def test_coding_agents_external_only_is_attributed(monkeypatch):
+    totals = [{"model_source": "external", "usd": 5.0, "dbus": None, "spend_groups": 1}]
+    alloc = [{"model_source": "external", "coding_agent": "claude_code", "requester": "dev@x.com", "usd": 5.0}]
+    monkeypatch.setattr(datasource, "_run", _coding_runner(alloc, totals))
+    out = codingagents._compute("wh", 30, None)
+    assert out["totals"]["codingCostUsd"] == pytest.approx(5.0)
+    assert out["byHarness"][0]["harness"] == "Claude Code" and out["byHarness"][0]["costUsd"] == pytest.approx(5.0)
+    b = out["billedSpend"]
+    assert b["externalUsd"] == pytest.approx(5.0) and b["attributedExternalUsd"] == pytest.approx(5.0)
+    assert b["unattributedExternalUsd"] == 0 and b["hostedUsd"] == 0
+    assert out["externalCost"] == "attributed"
+
+
+def test_coding_agents_unmatched_external_spend_is_reported_unattributed(monkeypatch):
+    totals = [{"model_source": "external", "usd": 5.0, "dbus": None, "spend_groups": 1}]
+    monkeypatch.setattr(datasource, "_run", _coding_runner([], totals))
+    out = codingagents._compute("wh", 30, None)
+    assert out["totals"]["codingCostUsd"] == 0
+    assert out["billedSpend"]["unattributedExternalUsd"] == pytest.approx(5.0)
+
+
+def test_coding_agents_estimate_mode_marks_external_unsupported(monkeypatch):
+    monkeypatch.setattr(datasource, "_run", _coding_runner([], [], billing_ok=False))
+    out = codingagents._compute("wh", 30, 0.07)
+    assert out["costSource"] == datasource.COST_SOURCE_ESTIMATE
+    assert out["billedSpend"] is None and out["externalCost"] == "unsupported in estimate mode"
+
+
+def _spend_rows(n_extra=0):
+    rows = [{"model": "gpt-oss-20b", "model_service_name": "system.ai.gpt-oss-20b",
+             "model_source": "databricks_hosted", "usd": 2.0, "dbus": 25.0},
+            {"model": "gpt-4o", "model_service_name": "main.ai.ext",
+             "model_source": "external", "usd": 1.0, "dbus": None}]
+    rows += [{"model": f"custom-{i}", "model_service_name": f"main.ai.custom-{i}",
+              "model_source": "databricks_hosted", "usd": 1.0, "dbus": 12.5} for i in range(n_extra)]
+    return rows
+
+
+def _fake_runner(billing_ok=True, n_extra=0):
+    """Fake warehouse. `n_extra` adds that many extra hosted model groups ($1 each)."""
+    spend = _spend_rows(n_extra)
+
     def run(_wh, sql):
         s = _squash(sql)
         if "all_spend" in s or "system.billing" in s:
@@ -300,23 +403,63 @@ def _fake_runner(billing_ok=True):
                 raise RuntimeError("PERMISSION_DENIED: system.billing")
             if "WITH tok AS" in s:
                 return [{"tag": "proj-a", "usd": 3.0, "hosted_usd_allocated": 2.0, "external_usd": 1.0, "requests": 4}]
+            if "spend_groups" in s:  # unlimited totals by source
+                out = {}
+                for r in spend:
+                    o = out.setdefault(r["model_source"], {"model_source": r["model_source"], "usd": 0.0,
+                                                           "dbus": 0.0, "spend_groups": 0})
+                    o["usd"] += r["usd"]; o["dbus"] += r["dbus"] or 0; o["spend_groups"] += 1
+                return list(out.values())
             if "GROUP BY 1, 2, 3" in s:
-                return [{"model": "gpt-oss-20b", "model_service_name": "system.ai.gpt-oss-20b",
-                         "model_source": "databricks_hosted", "usd": 2.0, "dbus": 25.0},
-                        {"model": "gpt-4o", "model_service_name": "main.ai.ext",
-                         "model_source": "external", "usd": 1.0, "dbus": None}]
+                m = re.search(r"LIMIT (\d+)", s)
+                return spend[: int(m.group(1))] if m else list(spend)
             if "requester AS user" in s:
                 return [{"user": "a@x.com", "usd": 3.0}]
             return [{"d": "2026-12-01", "model_source": "databricks_hosted", "usd": 2.0}]
         if "percentile" in s:
-            return [{"model": "gpt-oss-20b", "requests": 10, "in_tok": 1000, "out_tok": 500,
+            rows = [{"model": "gpt-oss-20b", "requests": 10, "in_tok": 1000, "out_tok": 500,
                      "avg_latency_ms": 100, "p50_latency_ms": 90, "p95_latency_ms": 200}]
+            rows += [{"model": f"custom-{i}", "requests": 1, "in_tok": 10, "out_tok": 5,
+                      "avg_latency_ms": 50, "p50_latency_ms": 50, "p95_latency_ms": 50} for i in range(n_extra)]
+            m = re.search(r"LIMIT (\d+)", s)
+            return rows[: int(m.group(1))] if m else rows
         if "requester_type" in s:
             return [{"user": "a@x.com", "kind": "USER", "requests": 10, "in_tok": 1000, "out_tok": 500}]
         if "count(DISTINCT requester)" in s:
             return [{"d": "2026-12-01", "requests": 10, "users": 1}]
         return []
     return run
+
+
+def test_overview_totals_not_truncated_by_display_limit(monkeypatch):
+    n = 150  # > BY_MODEL_DISPLAY_LIMIT groups
+    monkeypatch.setattr(datasource, "_run", _fake_runner(True, n_extra=n))
+    ov = datasource.system_tables_overview("wh", days=30)
+    expected = 3.0 + n
+    assert ov["totals"]["spendUsd"] == pytest.approx(expected)
+    assert ov["totals"]["hostedUsd"] == pytest.approx(2.0 + n)
+    assert sum(t["cost"] for t in ov["byTier"]) == pytest.approx(expected)
+    assert ov["totals"]["requests"] == 10 + n
+    assert len(ov["byModel"]) == datasource.BY_MODEL_DISPLAY_LIMIT
+    tr = ov["byModelTruncated"]
+    assert tr["total"] == n + 2 and tr["shown"] == datasource.BY_MODEL_DISPLAY_LIMIT
+    assert tr["hiddenUsd"] == pytest.approx(expected - sum(x["cost"] for x in ov["byModel"]))
+    assert tr["billedSpendGroups"] == n + 2
+
+
+def test_budget_spend_uses_unlimited_totals(monkeypatch):
+    from backend import costcache
+    monkeypatch.setattr(datasource, "_run", _fake_runner(True, n_extra=150))
+    ov = datasource.system_tables_overview("wh", days=30)
+    monkeypatch.setattr(costcache, "overview", lambda days: ov)
+    assert costcache.spend_last_30d() == pytest.approx(153.0)
+
+
+def test_totals_and_usage_sql_have_no_limit():
+    for sql in (datasource.spend_totals_sql(30), datasource.spend_by_model_sql(30),
+                datasource.usage_by_model_sql(30)):
+        assert "LIMIT" not in sql
+    assert "LIMIT 5" in datasource.spend_by_model_sql(30, limit=5)
 
 
 def test_overview_prices_from_billing(monkeypatch):

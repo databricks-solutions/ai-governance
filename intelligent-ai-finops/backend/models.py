@@ -146,19 +146,48 @@ def registry() -> list[Model]:
     return load_models(load_config()["models"])
 
 
-def available_registry(models: list[Model] | None = None) -> list[Model]:
-    """Registry intersected with the model services the app can discover in this
-    workspace. Demo mode, the legacy adapter, and a failed discovery all return the
-    registry unfiltered (never an empty candidate set because of an outage)."""
+class NoAvailableModelService(Exception):
+    """Discovery succeeded but none of the configured candidates is a model service the
+    app can see (empty or disjoint result). Distinct from a discovery FAILURE, where the
+    configured list is kept and labelled instead."""
+
+
+# Labels for where a routing candidate set came from (shown on receipts).
+AVAIL_DISCOVERED = "discovered"                       # intersected with discovered services
+AVAIL_UNVERIFIED = "configured-unverified"            # discovery failed: configured list kept
+AVAIL_SKIPPED = "configured"                          # demo mode / legacy adapter: not checked
+
+
+def availability(models: list[Model] | None = None) -> tuple[list[Model], str]:
+    """Intersect candidates with the model services the app can discover.
+
+    Returns (candidates, label):
+      - demo mode or the legacy adapter: (all, AVAIL_SKIPPED)
+      - discovery FAILED (None): (all, AVAIL_UNVERIFIED) - an outage never empties routing
+      - discovery succeeded: (matches, AVAIL_DISCOVERED)
+    Raises NoAvailableModelService when discovery succeeded but matched none of the
+    candidates (empty or disjoint), so callers return a clear error instead of routing
+    to services that are not available."""
     ms = list(models if models is not None else registry())
     cfg = load_config()
     if cfg.get("demoMode") or ug.legacy_mode():
-        return ms
+        return ms, AVAIL_SKIPPED
     avail = ug.available_services()
-    if not avail:
-        return ms
+    if avail is None:
+        return ms, AVAIL_UNVERIFIED
     present = [m for m in ms if m.id in avail]
-    return present or ms
+    if not present:
+        raise NoAvailableModelService(
+            f"No available model service: none of the {len(ms)} configured candidate(s) "
+            f"({', '.join(m.id for m in ms[:5])}{'...' if len(ms) > 5 else ''}) is visible to this "
+            f"app ({len(avail)} model service(s) discovered). Grant EXECUTE on them or update "
+            f"config/models.yaml.")
+    return present, AVAIL_DISCOVERED
+
+
+def available_registry(models: list[Model] | None = None) -> list[Model]:
+    """Candidates only (see `availability`). Raises NoAvailableModelService."""
+    return availability(models)[0]
 
 
 def registry_dicts() -> list[dict]:

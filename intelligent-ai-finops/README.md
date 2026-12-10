@@ -22,7 +22,10 @@ view built from billing system tables.
   `system.billing.list_prices`; external-model spend is
   `system.ai_gateway.external_model_spend`; usage, chargeback by request tag,
   coding-agent spend (`session_metadata`), and reliability (`routing_information.attempts`)
-  come from `system.ai_gateway.usage`.
+  come from `system.ai_gateway.usage`. Billing rows carry no request tags or session
+  metadata, so **hosted-model chargeback (and coding-agent cost) is a token-share
+  approximation**: each model service's daily billed $ is split by each tag's (or agent's)
+  share of that service's tokens that day. External-model spend carries its own request tags.
 
 Everything is **config-driven**: nothing workspace-specific is hardcoded in the
 backend or `app.yaml`. It also **degrades gracefully**: any piece you have not wired
@@ -310,4 +313,7 @@ In the manual path, `app.yaml` supplies the env, so set your values there (the b
   (not negotiated discounts) plus estimated external spend. Per-request receipts and routing
   use the published DBU rate card; if billing isn't readable the Cost tab says it is showing
   a rate-card estimate. Services without a published rate are flagged, never priced.
+  Request-tag chargeback for hosted models is a token-share approximation across each
+  service/day (see above); spend that can't be matched to usage is shown as unattributed.
+  Overview totals and budget spend use unlimited aggregates; only display lists are capped.
 - **Out of scope by design:** end-user auth beyond the Databricks Apps identity.

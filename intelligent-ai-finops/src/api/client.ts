@@ -134,6 +134,9 @@ export interface CodingHarness {
 export interface CodingDeveloper { user: string; harness: string; requests: number; costUsd: number }
 export interface CodingAgents {
   source: string; windowDays?: number; reason?: string; costSource?: string; attribution?: string;
+  externalCost?: string;
+  billedSpend?: { hostedUsd: number; externalUsd: number; attributedHostedUsd: number; attributedExternalUsd: number;
+    unattributedHostedUsd: number; unattributedExternalUsd: number; method: string } | null;
   totals?: { requests: number; costUsd: number; codingRequests: number; codingCostUsd: number; codingDevelopers: number; codingSharePct: number };
   byHarness?: CodingHarness[];
   byDeveloper?: CodingDeveloper[];

@@ -308,9 +308,12 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
             pass
     if not sel:
         return {"error": "Pick at least one model for the gateway."}
-    # Only route to model services this workspace actually exposes (no-op in demo mode
-    # or when discovery is unavailable).
-    sel = models.available_registry(sel)
+    # Only route to model services this workspace actually exposes (no-op in demo mode;
+    # a failed discovery keeps the picks, a successful one that matches none is an error).
+    try:
+        sel, candidate_source = models.availability(sel)
+    except models.NoAvailableModelService as e:
+        return {"error": str(e), "code": "no_available_model_service"}
 
     # ---- App-layer governance (Idea 2): the gateway app enforces these ITSELF, on
     # every request, before any model call - real for any endpoint, no endpoint config.
@@ -624,6 +627,7 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
         "cheaperThanBaselineX": round(base_cost / (cost + routing_overhead), 1) if (cost + routing_overhead) > 0 else None,
         "compression": {"prompt": prompt_comp, "tools": tool_comp},
         "appliedFeatures": [f for f in features if f in feat_labels],
+        "candidateSource": candidate_source,
         "budget": {
             "applied": budget_applied,
             "consumedPct": consumed_pct,

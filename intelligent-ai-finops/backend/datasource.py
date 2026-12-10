@@ -109,14 +109,31 @@ def spend_cte_sql(days: int) -> str:
             + "\n        UNION ALL" + external_spend_sql(days) + "\n        )")
 
 
-def spend_by_model_sql(days: int) -> str:
+# Rows shown in the Cost tab's by-model list. Display only: totals, tiers, budget spend
+# and the counterfactual are computed from unlimited aggregates.
+BY_MODEL_DISPLAY_LIMIT = 100
+
+
+def spend_totals_sql(days: int) -> str:
+    """Unlimited billed totals by source - the source of truth for totals.spendUsd and
+    budget spend (never truncated by a display LIMIT)."""
+    return f"""{spend_cte_sql(days)}
+        SELECT model_source, sum(usd) AS usd, sum(dbus) AS dbus,
+               count(DISTINCT coalesce(destination_model, model_service_name)) AS spend_groups
+        FROM all_spend
+        GROUP BY 1"""
+
+
+def spend_by_model_sql(days: int, limit: int | None = None) -> str:
+    """Billed $ per (model, service, source). Unlimited by default so tier rollups are
+    complete; pass `limit` only for a display-only query."""
+    lim = f"\n        LIMIT {int(limit)}" if limit else ""
     return f"""{spend_cte_sql(days)}
         SELECT destination_model AS model, model_service_name, model_source,
                sum(usd) AS usd, sum(dbus) AS dbus
         FROM all_spend
         GROUP BY 1, 2, 3
-        ORDER BY usd DESC
-        LIMIT 100"""
+        ORDER BY usd DESC{lim}"""
 
 
 def spend_by_requester_sql(days: int) -> str:
@@ -197,7 +214,7 @@ def usage_by_model_sql(days: int) -> str:
                percentile(latency_ms, 0.95) AS p95_latency_ms
         FROM system.ai_gateway.usage
         WHERE {_usage_window(d)} AND destination_model IS NOT NULL
-        GROUP BY 1 ORDER BY requests DESC LIMIT 100"""
+        GROUP BY 1 ORDER BY requests DESC"""
 
 
 def _usage_window(d: int) -> str:
@@ -209,8 +226,7 @@ def _usage_window(d: int) -> str:
 def _norm_model(name: str) -> str:
     n = (name or "").lower()
     for p in ("system.ai.", "databricks-"):
-        if n.startswith(p):
-            n = n[len(p):]
+        n = n.removeprefix(p)
     return n
 
 
@@ -339,6 +355,7 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         f_daily = ex.submit(_run, warehouse_id, q_daily)
         f_recent = ex.submit(_run, warehouse_id, q_recent)
         f_sp_model = ex.submit(_safe, warehouse_id, spend_by_model_sql(days))
+        f_sp_tot = ex.submit(_safe, warehouse_id, spend_totals_sql(days))
         f_sp_user = ex.submit(_safe, warehouse_id, spend_by_requester_sql(days))
         f_sp_daily = ex.submit(_safe, warehouse_id, spend_daily_sql(days))
         f_cb = ex.submit(_safe, warehouse_id, chargeback_by_request_tag_sql(days, tag_key))
@@ -347,25 +364,32 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         daily_rows = f_daily.result()
         recent_rows = f_recent.result()
         sp_model, sp_err = f_sp_model.result()
+        sp_tot, tot_err = f_sp_tot.result()
         sp_user, _ = f_sp_user.result()
         sp_daily, _ = f_sp_daily.result()
         cb_rows, cb_err = f_cb.result()
 
-    billed = sp_model is not None
+    billed = sp_model is not None and sp_tot is not None
     cost_source = COST_SOURCE_BILLING if billed else COST_SOURCE_ESTIMATE
+    if not billed:
+        sp_err = sp_err or tot_err
 
-    # Billed $ by model (hosted + external), keyed on the normalised destination model.
-    billed_by_model: dict[str, float] = {}
+    # Totals (and budget spend) come from the unlimited by-source aggregate.
     hosted_usd = external_usd = hosted_dbus = 0.0
-    for r in sp_model or []:
+    spend_groups = 0
+    for r in sp_tot or []:
         usd = float(r.get("usd") or 0)
-        key = _norm_model(r.get("model") or r.get("model_service_name") or "")
-        billed_by_model[key] = billed_by_model.get(key, 0.0) + usd
+        spend_groups += int(r.get("spend_groups") or 0)
         if r.get("model_source") == "external":
             external_usd += usd
         else:
             hosted_usd += usd
             hosted_dbus += float(r.get("dbus") or 0)
+    # Billed $ by model (hosted + external), keyed on the normalised destination model.
+    billed_by_model: dict[str, float] = {}
+    for r in sp_model or []:
+        key = _norm_model(r.get("model") or r.get("model_service_name") or "")
+        billed_by_model[key] = billed_by_model.get(key, 0.0) + float(r.get("usd") or 0)
     # Effective list $/DBU observed in billing - used for the counterfactual repricing so
     # it matches the bill. Falls back to the labelled estimate only if billing is absent.
     d2u = (hosted_usd / hosted_dbus) if hosted_dbus > 0 else est_d2u
@@ -405,6 +429,7 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
                              "avgLatencyMs": 0.0, "p50LatencyMs": 0.0, "p95LatencyMs": 0.0})
             by_tier[tier]["cost"] += usd
     total_cost = (hosted_usd + external_usd) if billed else sum(t["cost"] for t in by_tier.values())
+    by_model_sorted = sorted(by_model, key=lambda x: -x["cost"])
     frontier_in = by_tier["frontier"]["in_tok"]
     frontier_out = by_tier["frontier"]["out_tok"]
 
@@ -477,7 +502,13 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         "totals": {"spendUsd": total_cost, "requests": total_req,
                    "hostedUsd": hosted_usd if billed else None,
                    "externalUsd": external_usd if billed else None},
-        "byModel": sorted(by_model, key=lambda x: -x["cost"]),
+        "byModel": by_model_sorted[:BY_MODEL_DISPLAY_LIMIT],
+        "byModelTruncated": {
+            "shown": min(len(by_model_sorted), BY_MODEL_DISPLAY_LIMIT),
+            "total": len(by_model_sorted),
+            "hiddenUsd": sum(x["cost"] for x in by_model_sorted[BY_MODEL_DISPLAY_LIMIT:]),
+            "billedSpendGroups": spend_groups if billed else None,
+        } if len(by_model_sorted) > BY_MODEL_DISPLAY_LIMIT else None,
         "byTier": [{"tier": t, **v} for t, v in by_tier.items()],
         "byUser": by_user,
         "byGroup": by_group,

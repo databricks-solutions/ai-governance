@@ -6,10 +6,12 @@ system.ai_gateway.usage.session_metadata (`coding_agent`, `agent_version`, `surf
 `client_session_id`, `smart_router_name`), so the agent label comes from the gateway, not
 from parsing `user_agent` strings.
 
-Cost: billed list-price $ (system.billing.usage x list_prices, per model service per day)
-ALLOCATED to (agent, developer) by token share, since billing rows carry no session
-metadata. If system.billing isn't readable the payload falls back to the labelled
-rate-card estimate (`costSource`).
+Cost: billed $ - hosted list price (system.billing.usage x list_prices) and external
+estimates (system.ai_gateway.external_model_spend) - ALLOCATED to (agent, developer) by
+token share per service per day, since billing rows carry no session metadata. Spend the
+join can't attribute is reported as `billedSpend.unattributed*Usd`, never as $0. If the
+billing tables aren't readable the payload falls back to the labelled rate-card estimate
+(`costSource`), which does not cover external models (`externalCost`).
 
 In-process cached (5 min); degrades to {"source":"unavailable"} if the warehouse/grants
 are missing so the app never hard-fails.
@@ -62,8 +64,12 @@ def coding_usage_sql(days: int) -> str:
 
 
 def coding_spend_sql(days: int) -> str:
-    """Billed hosted $ allocated to (coding_agent, requester) by token share within each
-    model service per day."""
+    """Billed $ - hosted (system.billing x list_prices) AND external
+    (system.ai_gateway.external_model_spend) - allocated to (source, coding_agent,
+    requester) by token share within each service per day. Neither billing table carries
+    session metadata, so this is a token-share approximation. Spend on a service/day with
+    no matching usage tokens is not returned here; the caller reports it as unattributed
+    (total from datasource.spend_totals_sql minus what was allocated)."""
     d = datasource._days(days)
     return f"""
         WITH tok AS (
@@ -72,20 +78,22 @@ def coding_spend_sql(days: int) -> str:
                  sum(coalesce(total_tokens, 0)) AS t
           FROM system.ai_gateway.usage
           WHERE event_time >= current_date() - INTERVAL {d} DAYS
-            AND service_type = 'MODEL_SERVICE' AND status_code < 300
+            AND service_type IN ('MODEL_SERVICE', 'MODEL_PROVIDER_SERVICE') AND status_code < 300
           GROUP BY 1, 2, 3, 4
         ),
         share AS (
           SELECT *, t / nullif(sum(t) OVER (PARTITION BY d, service_name), 0) AS frac FROM tok
         ),
-        hosted AS (
-          SELECT usage_date AS d, model_service_name AS service_name, sum(usd) AS usd
-          FROM ({datasource.hosted_spend_sql(days)}) h
-          GROUP BY 1, 2
+        spend AS (
+          SELECT usage_date AS d, model_source, model_service_name AS service_name, sum(usd) AS usd
+          FROM ({datasource.hosted_spend_sql(days)}
+                UNION ALL{datasource.external_spend_sql(days)}) a
+          GROUP BY 1, 2, 3
         )
-        SELECT s.coding_agent, s.requester, sum(coalesce(s.frac, 0) * h.usd) AS usd
-        FROM share s JOIN hosted h ON s.d = h.d AND s.service_name = h.service_name
-        GROUP BY 1, 2"""
+        SELECT sp.model_source, s.coding_agent, s.requester, sum(s.frac * sp.usd) AS usd
+        FROM share s JOIN spend sp ON s.d = sp.d AND s.service_name = sp.service_name
+        WHERE s.frac IS NOT NULL
+        GROUP BY 1, 2, 3"""
 
 
 # 5-minute in-process cache keyed by window days.
@@ -113,14 +121,29 @@ def overview(days: int = 30, dbu_to_usd: float | None = None) -> dict:
 def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
     d2u = dbu_to_usd if dbu_to_usd is not None else float(os.environ.get("FINOPS_DBU_TO_USD", datasource._DBU_TO_USD_DEFAULT))
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=2) as ex:
+    with ThreadPoolExecutor(max_workers=3) as ex:
         f_rows = ex.submit(datasource._run, warehouse_id, coding_usage_sql(days))
         f_spend = ex.submit(datasource._safe, warehouse_id, coding_spend_sql(days))
+        f_tot = ex.submit(datasource._safe, warehouse_id, datasource.spend_totals_sql(days))
         rows = f_rows.result()
         spend_rows, spend_err = f_spend.result()
-    billed = spend_rows is not None
-    alloc = {((r.get("coding_agent") or ""), (r.get("requester") or "unknown")): float(r.get("usd") or 0)
-             for r in (spend_rows or [])}
+        tot_rows, tot_err = f_tot.result()
+    billed = spend_rows is not None and tot_rows is not None
+    if not billed:
+        spend_err = spend_err or tot_err
+    alloc: dict[tuple[str, str], float] = {}
+    allocated = {"hosted": 0.0, "external": 0.0}
+    for r in spend_rows or []:
+        key = ((r.get("coding_agent") or ""), (r.get("requester") or "unknown"))
+        usd = float(r.get("usd") or 0)
+        alloc[key] = alloc.get(key, 0.0) + usd
+        allocated["external" if r.get("model_source") == "external" else "hosted"] += usd
+    billed_total = {"hosted": 0.0, "external": 0.0}
+    for r in tot_rows or []:
+        billed_total["external" if r.get("model_source") == "external" else "hosted"] += float(r.get("usd") or 0)
+    # Billed spend the token-share join could not attribute (no matching usage rows for
+    # that service/day). Reported explicitly - never folded in as $0.
+    unattributed = {k: max(0.0, billed_total[k] - allocated[k]) for k in billed_total}
     # Spread each (agent, requester) allocation over that pair's model/surface rows by tokens.
     pair_tok: dict[tuple[str, str], int] = {}
     for r in rows:
@@ -192,9 +215,19 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
     return {
         "source": "system_tables",
         "attribution": "system.ai_gateway.usage.session_metadata.coding_agent",
-        "costSource": datasource.COST_SOURCE_BILLING + " (allocated by token share)" if billed
-        else datasource.COST_SOURCE_ESTIMATE,
+        "costSource": (datasource.COST_SOURCE_BILLING + " (allocated by token share per service/day)")
+        if billed else datasource.COST_SOURCE_ESTIMATE,
         "costSourceError": None if billed else spend_err,
+        # Billed hosted/external $ in the window, how much was attributed to agent/developer
+        # rows, and what could not be attributed. None in estimate mode: the rate-card
+        # estimate does not cover external models.
+        "billedSpend": {
+            "hostedUsd": billed_total["hosted"], "externalUsd": billed_total["external"],
+            "attributedHostedUsd": allocated["hosted"], "attributedExternalUsd": allocated["external"],
+            "unattributedHostedUsd": unattributed["hosted"], "unattributedExternalUsd": unattributed["external"],
+            "method": "token share per service per day (billing rows carry no session metadata)",
+        } if billed else None,
+        "externalCost": "attributed" if billed else "unsupported in estimate mode",
         "windowDays": days,
         "totals": {
             "requests": int(total_req), "costUsd": total_cost,
