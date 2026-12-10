@@ -370,6 +370,9 @@ pillars:
           Smart routing (Databricks-managed) is in preview, and is for coding agents. It does not
           route external provider models (Anthropic, OpenAI) by design. Token counts are measured.
           Dollars depend on the DBU rate in config.
+
+          Continue with the [Intelligent AI FinOps deep dive](https://github.com/databricks-solutions/ai-governance/tree/main/intelligent-ai-finops)
+          for an application that combines routing, cost tracking, and governance.
         action:
           label: Compare monthly cost across models
           test: routing_compare

@@ -116,7 +116,7 @@ effectiveness step draws on the in-repo guardrail benchmark.
 Build, govern, and deploy Agent Skills in Genie Code with a tiered registry and allowlist enforcement.
 Register skills as first-class assets, control who can discover and invoke them, and audit skill usage
 across your organization.
-→ [`accelerators/skills/`](accelerators/skills) · [reference queries](accelerators/skills/reference_queries.py)
+→ [`accelerators/skills/`](accelerators/skills) · [build a skill](accelerators/skills/build_a_skill.py)
 
 ## Getting started
 
@@ -189,15 +189,14 @@ Lakebase (pgvector); both degrade gracefully to in-process defaults when not con
 
 ```bash
 cd intelligent-ai-finops
-npm install && npm run build                                       # build the frontend (dist/)
-databricks bundle deploy -t prod --profile <profile>              # create the app + upload
+databricks bundle deploy -t prod --profile <profile>              # build frontend + create the app + upload
 databricks bundle run intelligent_ai_finops_v2 -t prod --profile <profile>   # start it
 ```
 
 Nothing workspace-specific is hardcoded - fill the `prod` target's variables in `databricks.yml`
 and the target comes from `--profile`. For live mode, the endpoints in `config/models.yaml` must
 exist in the workspace and the app's service principal must have the grants in
-[`intelligent-ai-finops/V2_SETUP.md`](intelligent-ai-finops/V2_SETUP.md) (otherwise deploy with
+[`intelligent-ai-finops/docs/setup.md`](intelligent-ai-finops/docs/setup.md) (otherwise deploy with
 `FINOPS_DEMO_MODE=true`). Full details in
 [`intelligent-ai-finops/README.md`](intelligent-ai-finops/README.md).
 

@@ -1,9 +1,8 @@
 # Databricks Asset Bundle: one-command, fully config-driven deploy of the
 # Intelligent AI FinOps app to ANY workspace.
 #
-#   1. npm install && npm run build                               # produce ./dist
-#   2. databricks bundle deploy -t <target> --profile <profile>
-#   3. databricks bundle run intelligent_ai_finops_v2 -t <target> --profile <profile>
+#   1. databricks bundle deploy -t <target> --profile <profile>
+#   2. databricks bundle run intelligent_ai_finops_v2 -t <target> --profile <profile>
 #
 # Everything workspace-specific is a bundle VARIABLE (see `variables:` below),
 # resolved per TARGET. Nothing is hardcoded in app.yaml or the backend; the
@@ -21,7 +20,17 @@ bundle:
 include:
   - databricks.*.local.yml
 
+artifacts:
+  frontend:
+    path: .
+    build: ./build.sh
+    files:
+      - source: ./dist/index.html
+
 variables:
+  app_name:
+    description: "App name (lowercase letters, digits, hyphens; maximum 30 characters)."
+    default: finops-${workspace.current_user.domain_friendly_name}
   # ---- Runtime behaviour (safe defaults; usually unchanged) -------------
   demo_mode:
     description: "true = fully offline synthesised numbers (zero setup); false = call real Model Serving."
@@ -89,7 +98,7 @@ sync:
 resources:
   apps:
     intelligent_ai_finops_v2:
-      name: intelligent-ai-finops-v2
+      name: ${var.app_name}
       description: "Intelligent AI FinOps: governed multi-model routing on Databricks (FMAPI + Unity Gateway)."
       source_code_path: .
       # On-behalf-of-user scopes so admin governance writes (rate limits, guardrails,
@@ -140,23 +149,24 @@ targets:
     default: true
 
   # Customer deploy. Fill these in for YOUR workspace (or pass --var / add the
-  # grants in V2_SETUP.md). Blank workspace vars degrade gracefully, so a first
+  # grants in docs/setup.md). Blank workspace vars degrade gracefully, so a first
   # deploy always runs even before every grant is in place.
   #   databricks bundle deploy -t prod --profile <your-profile>
   #   databricks bundle run  intelligent_ai_finops_v2 -t prod --profile <your-profile>
   prod:
     variables:
+      app_name: intelligent-ai-finops-v2
       dbu_to_usd: "0.07"               # your negotiated $/DBU
       # "unset" = feature off. Bundles drop empty-string env values (the Apps API then
       # rejects them), so optional vars use this sentinel; the app treats it as absent.
       # Replace with your real values (or pass --var) to light up each feature.
       warehouse_id: "unset"            # serverless SQL warehouse id the app SP can use
-      lakebase_endpoint: "unset"       # optional durable cache: autoscaling endpoint path (see V2_SETUP.md)
+      lakebase_endpoint: "unset"       # optional durable cache: autoscaling endpoint path (see docs/setup.md)
       lakebase_host: "unset"           # optional durable cache: endpoint host
       tools_catalog: "unset"           # optional (agent-tool functions)
       tools_schema: "unset"            # optional (agent-tool functions)
     # RECOMMENDED once your resources exist: attach them so the app SP is granted
-    # access automatically (replaces the manual grant SQL in V2_SETUP.md). Set the
+    # access automatically (replaces the manual grant SQL in docs/setup.md). Set the
     # ids/names to resources that EXIST in your workspace, then uncomment. Leave
     # commented for a first/demo deploy (a blank or missing resource fails deploy).
     # resources:

@@ -1,16 +1,16 @@
 # Accelerators - reference notebooks
 
-Optional **~3-hour deep dives** that run after the core AI Governance Workshop (Choice · Cost ·
+Optional **~2-hour deep dives** that run after the core AI Governance Workshop (Choice · Cost ·
 Control). Each accelerator is delivered in-app by the workshop app (defined in
 [`../workshop_app/config/accelerators.yaml`](../workshop_app/config/accelerators.yaml)); the
 folders here let you **reference and run the same checks without deploying the app**.
 
-Every folder contains:
+The folders contain:
 
 - **`README.md`** - what the accelerator proves, its steps, and prerequisites.
-- **`reference_queries.py`** - a self-contained Databricks notebook that reproduces the app's
-  SQL/API checks, one section per step. SQL runs through `spark.sql`; the rest uses the Databricks
-  SDK / REST.
+- **`reference_queries.py`** (Skills uses `build_a_skill.py`) - a self-contained Databricks
+  notebook that reproduces the app's SQL/API checks, one section per step. SQL runs through
+  `spark.sql`; the rest uses the Databricks SDK / REST.
 - **Ported deep-dive notebooks** - longer, hands-on notebooks for that topic.
 
 | Accelerator | Folder | Deep-dive notebooks |
@@ -20,6 +20,7 @@ Every folder contains:
 | 💻 Coding Agents | [`coding-agents/`](coding-agents) | `rate_limiting.py`, `usage_tracking_finops.py`, `openai_agents_sdk.py` |
 | 🌐 External Providers | [`external-providers/`](external-providers) | `traffic_routing.py`, `fallbacks.py` |
 | 🛡️ Policies & Guardrails | [`policies-and-guardrails/`](policies-and-guardrails) | `guardrail_benchmark.py`, `apply_guardrails.py` |
+| 🎛️ Skills | [`skills/`](skills) | `build_a_skill.py` |
 
 ## Running any notebook
 

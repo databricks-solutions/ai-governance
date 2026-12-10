@@ -1,0 +1,20 @@
+# Inherit the repository lint policy. Keep the existing FinOps baseline scoped to
+# individual paths while the Unity Gateway PR owns backend changes. New files and
+# all other rules still fail CI. Remove entries as their owners fix these findings.
+extend = "../pyproject.toml"
+
+[lint.extend-per-file-ignores]
+"backend/codingagents.py" = ["F401", "FURB167"]
+"backend/compress.py" = ["FURB167"]
+"backend/datasource.py" = ["I001", "S110"]
+"backend/gateway.py" = ["FURB167", "S110"]
+"backend/judge.py" = ["FURB167", "S110"]
+"backend/lakebase.py" = ["S110", "UP035"]
+"backend/main.py" = ["F401", "I001", "RUF100"]
+"backend/pipeline.py" = ["F401"]
+"backend/routing.py" = ["FURB167"]
+"backend/setup.py" = ["S110"]
+"backend/smartrouting.py" = ["FURB167"]
+"backend/tools.py" = ["S110"]
+"tests/test_issue82.py" = ["I001", "PIE807"]
+"tests/test_smoke.py" = ["I001"]

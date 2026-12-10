@@ -1,0 +1,4 @@
+# Test and lint tooling; pg8000 comes from requirements.txt.
+pytest==9.0.3
+httpx==0.28.1
+ruff==0.17.6
