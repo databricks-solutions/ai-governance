@@ -254,9 +254,9 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
         "windowDays": days,
         "totals": {
             "requests": int(total_req), "costUsd": None if any_unpriced else total_cost, "unpriced": any_unpriced,
-            "codingRequests": int(coding_req), "codingCostUsd": coding_cost,
+            "codingRequests": int(coding_req), "codingCostUsd": None if any_unpriced else coding_cost,
             "codingDevelopers": len(devs),
-            "codingSharePct": round(coding_cost / total_cost * 100, 1) if total_cost else 0.0,
+            "codingSharePct": None if any_unpriced else (round(coding_cost / total_cost * 100, 1) if total_cost else 0.0),
         },
         "byHarness": by_harness,
         "byDeveloper": by_developer[:DEVELOPER_DISPLAY_LIMIT],

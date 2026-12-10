@@ -116,7 +116,8 @@ def _vec_literal(emb: list[float]) -> str:
     return "[" + ",".join(f"{x:.7g}" for x in emb) + "]"
 
 
-def _durable_put(prompt: str, emb: list[float], response: dict, meta: dict) -> None:
+def _durable_put(prompt: str, emb: list[float], response: dict, meta: dict, scope: str | None = None) -> None:
+    meta = {**meta, "scope": scope}
     vec, sal = _vec_literal(emb), _salient_str(prompt)
 
     def _w(cur):
@@ -124,8 +125,8 @@ def _durable_put(prompt: str, emb: list[float], response: dict, meta: dict) -> N
         # duplicates; keyed on the endpoint too since lookups are model-scoped, so one
         # model's answer doesn't evict another's) + prune the expired tail, so the table
         # stays bounded to roughly the TTL window of distinct prompts.
-        cur.execute("DELETE FROM finops.semcache WHERE prompt = %s AND meta->>'servedId' IS NOT DISTINCT FROM %s",
-                    (prompt, meta.get("servedId")))
+        cur.execute("DELETE FROM finops.semcache WHERE prompt = %s AND meta->>'servedId' IS NOT DISTINCT FROM %s AND meta->>'scope' IS NOT DISTINCT FROM %s",
+                    (prompt, meta.get("servedId"), scope))
         cur.execute("DELETE FROM finops.semcache WHERE ts < now() - make_interval(secs => %s)", (_DURABLE_TTL_S,))
         cur.execute(
             "INSERT INTO finops.semcache (prompt, salient, embedding, response, meta) "
@@ -136,7 +137,7 @@ def _durable_put(prompt: str, emb: list[float], response: dict, meta: dict) -> N
 
 
 def _durable_lookup(prompt: str, emb: list[float], th: float,
-                    served_ids: list[str] | None = None) -> dict | None:
+                    served_ids: list[str] | None = None, scope: str | None = None) -> dict | None:
     """Nearest neighbour in the durable table with the SAME salient set (the
     numbers/dates guard) AND within the durable TTL, scored by cosine similarity
     (1 - pgvector `<=>`). The TTL filter mirrors L1's freshness so L2 never serves a
@@ -151,8 +152,9 @@ def _durable_lookup(prompt: str, emb: list[float], th: float,
         cur.execute(
             "SELECT prompt, response, meta, 1 - (embedding <=> %s::vector) AS sim "
             "FROM finops.semcache WHERE salient = %s AND ts > now() - make_interval(secs => %s)"
+            " AND meta->>'scope' IS NOT DISTINCT FROM %s"
             + model_sql + " ORDER BY embedding <=> %s::vector LIMIT 1",
-            (vec, sal, _DURABLE_TTL_S, *model_args, vec))
+            (vec, sal, _DURABLE_TTL_S, scope, *model_args, vec))
         return cur.fetchone()
     row = lakebase.with_conn(_q)
     if row and row[3] is not None and float(row[3]) >= th:
@@ -162,8 +164,9 @@ def _durable_lookup(prompt: str, emb: list[float], th: float,
     return None
 
 
-def _put_local(prompt: str, emb: list[float], response: dict, meta: dict) -> None:
-    entry = {"prompt": prompt, "emb": emb, "norm": _norm(emb), "salient": _salient(prompt),
+def _put_local(prompt: str, emb: list[float], response: dict, meta: dict, scope: str | None = None) -> None:
+    meta = {**meta, "scope": scope}
+    entry = {"scope": scope, "prompt": prompt, "emb": emb, "norm": _norm(emb), "salient": _salient(prompt),
              "response": response, "meta": meta, "ts": time.time()}
     with _lock:
         _store.append(entry)
@@ -173,7 +176,7 @@ def _put_local(prompt: str, emb: list[float], response: dict, meta: dict) -> Non
 
 def lookup(prompt: str, threshold: float | None = None,
            embedding: list[float] | None = None,
-           served_ids: list[str] | None = None) -> dict | None:
+           served_ids: list[str] | None = None, scope: str | None = None) -> dict | None:
     """Find the nearest cached prompt by cosine similarity. Returns the stored hit
     (response + meta + similarity) when the best match clears the threshold, else
     None. Reuses a precomputed `embedding` if the caller already has one.
@@ -196,6 +199,8 @@ def lookup(prompt: str, threshold: float | None = None,
         for e in _store:
             # Discriminator guard: skip entries whose numbers/dates/amounts differ from
             # the query - "Q4 2026" and "Q3 2026" embed at ~0.99 but are different asks.
+            if e.get("scope") != scope:
+                continue
             if e.get("salient") != q_sal:
                 continue
             if served_ids is not None and e["meta"].get("servedId") not in served_ids:
@@ -208,27 +213,27 @@ def lookup(prompt: str, threshold: float | None = None,
                 "similarity": round(best_sim, 4), "prompt": best["prompt"]}
     # L1 miss → try the durable L2 (survives restarts/replicas). Hydrate L1 on a hit
     # so the next same-process lookup is instant.
-    d = _durable_lookup(prompt, emb, th, served_ids)
+    d = _durable_lookup(prompt, emb, th, served_ids, scope)
     if d is not None:
-        _put_local(prompt, emb, d["response"], d["meta"])
+        _put_local(prompt, emb, d["response"], d["meta"], scope)
         return d
     return None
 
 
-def put(prompt: str, response: dict, meta: dict, embedding: list[float] | None = None) -> None:
+def put(prompt: str, response: dict, meta: dict, embedding: list[float] | None = None, scope: str | None = None) -> None:
     """Store a served answer keyed by its prompt embedding: in-process L1 (bounded +
     TTL'd) plus the durable pgvector L2 so the hit survives reloads/restarts."""
     emb = embedding if embedding is not None else embed(prompt)
     if not emb:
         return
-    _put_local(prompt, emb, response, meta)
-    _durable_put(prompt, emb, response, meta)
+    _put_local(prompt, emb, response, meta, scope)
+    _durable_put(prompt, emb, response, meta, scope)
 
 
 def note_hit(saved_usd: float) -> None:
     with _lock:
         _stats["hits"] += 1
-        _stats["savedUsd"] += max(0.0, saved_usd)
+        _stats["savedUsd"] += saved_usd
 
 
 def note_miss() -> None:

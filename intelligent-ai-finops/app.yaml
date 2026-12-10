@@ -9,6 +9,13 @@
 command: ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 env:
+  # Production writes default to deny. Only trust identity headers from Databricks Apps.
+  # - name: FINOPS_ADMINS
+  #   value: "admin@example.com,owner@example.com"  # comma-separated email allow-list
+  # FINOPS_ADMIN_GROUP is reserved; this app does not trust client group headers or
+  # resolve group membership. Expand an approved group into FINOPS_ADMINS instead.
+  # - name: FINOPS_ADMIN_GROUP
+  #   value: "finops-admins"  # documentation only; does not grant access
   # Live: Compare calls real Model Serving (FMAPI). Set "true" for a fully offline
   # demo (synthesised numbers + placeholder answers, zero workspace setup).
   - name: FINOPS_DEMO_MODE

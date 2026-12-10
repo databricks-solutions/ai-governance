@@ -227,4 +227,4 @@ def test_durable_put_dedups_per_served_model(monkeypatch):
                         lambda fn: fn(SimpleNamespace(execute=lambda sql, args=(): executed.append((sql, args)))))
     semcache._durable_put("q", EMB, {"a": 1}, {"servedId": "endpoint-b"})
     dedup = next((sql, args) for sql, args in executed if "prompt = %s" in sql)
-    assert "servedId" in dedup[0] and dedup[1] == ("q", "endpoint-b")
+    assert "servedId" in dedup[0] and dedup[1] == ("q", "endpoint-b", None)

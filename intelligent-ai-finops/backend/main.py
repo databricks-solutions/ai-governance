@@ -6,6 +6,7 @@ Demo mode synthesises realistic numbers so the app runs offline; live mode
 (/ai-gateway/mlflow/v1/chat/completions, request tags on every call). The
 engines live in the sibling modules: compare, gateway, judge, models, pipeline.
 """
+import logging
 import time
 from pathlib import Path
 
@@ -91,6 +92,10 @@ def _warm_cost_cache():
     recomputes / falls back to demo on demand)."""
     import threading
     from . import costcache
+    from . import proxy
+    warning = costcache.budget_source_warning(proxy._saved_policy(), load_config())
+    if warning:
+        logging.getLogger(__name__).warning(warning)
     threading.Thread(target=lambda: costcache.overview(30), daemon=True).start()
 
 
@@ -193,9 +198,12 @@ def pipeline_meta():
 @app.post("/api/gateway/run")
 def gateway_run(body: GatewayIn, request: Request):
     """Route a question over the customer's selected models (the Gateway box).
-    Live mode calls the chosen model for a real answer + judge score; demo mode
-    synthesises so it runs offline. App-layer guardrails + rate limits are enforced
-    here per the signed-in user (from the forwarded identity header)."""
+    Demo mode synthesises an answer offline. Live requests use the inference
+    proxy so saved router policy always governs inference."""
+    if not load_config()["demoMode"]:
+        return JSONResponse({"error": "This demonstration route only supports demo mode. "
+                            "Use /v1/chat/completions for live requests with mandatory saved policy."},
+                            status_code=403)
     who = request.headers.get("x-forwarded-email") or request.headers.get("x-forwarded-preferred-username") or "you"
     return JSONResponse(gateway.run(body.models, body.features, complexity=body.complexity,
                                     prompt=body.prompt, budget=body.budget,

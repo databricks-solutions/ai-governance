@@ -31,6 +31,11 @@ def offline(monkeypatch):
         "answer": "safe answer", "input_tokens": 100, "logical_input_tokens": 30,
         "output_tokens": 10, "latency_ms": 1, "finish_reason": "length",
     })
+    from backend import budgets, lakebase
+    monkeypatch.setattr(budgets, "spend_status", lambda: None)
+    monkeypatch.setattr(lakebase, "get", lambda *args, **kwargs: None)
+    monkeypatch.setattr(lakebase, "put", lambda *args, **kwargs: False)
+    costcache._MTD_CACHE.clear()
     semcache._store.clear()
 
 
@@ -173,7 +178,7 @@ def test_month_to_date_query(monkeypatch):
         return [{"usd": "123"}]
     monkeypatch.setattr(datasource, "_run", run)
     assert costcache.spend_month_to_date() == 123
-    assert "usage_date >= date_trunc('MONTH', current_date())" in seen["sql"]
+    assert "convert_timezone('UTC', current_timestamp())" in seen["sql"]
 
 
 def test_budget_ceiling_excludes_fallback(monkeypatch):

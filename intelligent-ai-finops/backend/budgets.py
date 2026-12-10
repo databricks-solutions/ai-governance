@@ -17,7 +17,7 @@ Spend source, in order:
      {budget_id}`) when FINOPS_ACCOUNT_ID + FINOPS_BUDGET_ID are set and the app identity
      can call it. It returns the calling principal's spend against the budget's
      blocking thresholds.
-  2. Otherwise the 30-day billed spend from system tables (costcache).
+  2. Otherwise UTC calendar month-to-date billed spend from system tables (costcache).
 Every result says which source it came from.
 """
 from __future__ import annotations

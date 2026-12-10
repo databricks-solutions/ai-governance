@@ -443,15 +443,17 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
     user_map = {}
     for r in by_user_rows:
         row = user_map.setdefault(r["user"], {"user": r["user"], "group": _group_of(r["user"]),
-                                             "kind": r["kind"], "cost": 0.0, "count": 0, "unpriced": False})
+                                             "kind": r["kind"], "cost": 0.0, "count": 0, "unpriced": False, "costSource": "estimated"})
         cost = _cost_usd_from_row(r, est_d2u)
         row["count"] += int(r["requests"] or 0)
-        row["unpriced"] |= cost is None and not billed
+        row["unpriced"] |= cost is None
         row["cost"] += cost or 0
     for user, usd in billed_by_user.items():
         row = user_map.setdefault(user, {"user": user, "group": _group_of(user), "kind": "unknown",
                                         "count": 0, "unpriced": False})
         row["cost"] = usd
+        row["unpriced"] = False
+        row["costSource"] = "billed"
     by_user = list(user_map.values())
     groups: dict[str, dict] = {}
     for u in by_user:

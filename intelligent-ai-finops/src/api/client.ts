@@ -128,16 +128,16 @@ export async function saveGatewayPolicy(policy: Partial<RouterPolicy>): Promise<
 
 // ---- Coding-agent cost tracker (Cost tab, real system-table data) --------
 export interface CodingHarness {
-  harness: string; coding: boolean; requests: number; costUsd: number;
+  harness: string; coding: boolean; requests: number; costUsd: number | null;
   inTok: number; outTok: number; avgLatencyMs: number; developers: number;
 }
-export interface CodingDeveloper { user: string; harness: string; requests: number; costUsd: number }
+export interface CodingDeveloper { user: string; harness: string; requests: number; costUsd: number | null }
 export interface CodingAgents {
   source: string; windowDays?: number; reason?: string; costSource?: string; attribution?: string;
   externalCost?: string;
   billedSpend?: { hostedUsd: number; externalUsd: number; attributedHostedUsd: number; attributedExternalUsd: number;
     unattributedHostedUsd: number; unattributedExternalUsd: number; method: string } | null;
-  totals?: { requests: number; costUsd: number; codingRequests: number; codingCostUsd: number; codingDevelopers: number; codingSharePct: number };
+  totals?: { requests: number; costUsd: number | null; codingRequests: number; codingCostUsd: number | null; codingDevelopers: number; codingSharePct: number | null };
   byHarness?: CodingHarness[];
   byDeveloper?: CodingDeveloper[];
   byDeveloperTruncated?: { shown: number; total: number; hiddenUsd: number } | null;

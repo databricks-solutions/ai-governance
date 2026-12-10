@@ -178,7 +178,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
 
     messages, findings = controls.scan_messages(messages, pol.get("guardrails") or {})
     if findings and (pol.get("guardrails") or {}).get("mode", "block") == "block":
-        raise ProxyError(400, "App-layer input guardrail blocked text", "guardrail_block")
+        raise ProxyError(400, "App-layer input guardrail blocked text", "guardrail_block",
+                         controls.guardrail_receipt(findings, "block"))
 
     # ---- Prompt text (last user turn, plus everything for classification) ----
     user_turns = [m for m in messages if m.get("role") == "user"]
@@ -219,7 +220,6 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
              and isinstance(messages[0].get("content"), str) and temperature in (None, 0.0)
              and max_tokens is None and not (pol.get("budget") or {}).get("enabled"))
     scope = controls.cache_scope(who, messages, [temperature, max_tokens, requested_model], pol)
-    cache_prompt = scope + " " + prompt
     embedding_cost = 0.0
     classifier_cost = 0.0
     sc_emb = None
@@ -230,12 +230,12 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         # Only reuse an answer one of THIS request's candidates served: the pinned
         # endpoint for passthrough, the policy's model set for finops-auto.
         allowed = [m.id for m in candidates]
-        hit = (_sem.lookup(cache_prompt, sc_cfg.get("threshold"), embedding=sc_emb, served_ids=allowed)
+        hit = (_sem.lookup(prompt, sc_cfg.get("threshold"), embedding=sc_emb, served_ids=allowed, scope=scope)
                if sc_emb else None)
         if hit:
             meta = hit["meta"]
-            saved = float(meta.get("costUsd") or 0.0)
-            _sem.note_hit(saved)
+            saved = float(meta.get("answerCostUsd") or 0.0)
+            _sem.note_hit(saved - embedding_cost)
             tier = meta.get("servedTier", "small-oss")
             cached = dict(hit["response"])
             cached["id"] = "chatcmpl-" + uuid.uuid4().hex[:24]
@@ -289,7 +289,7 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     base_req, band_label, matched_kw = gateway.resolve_policy(cx, prompt, pol.get("bands"), pol.get("policy"))
 
     # ---- Live budget: cap/block against REAL month-to-date spend --------------
-    # Unlike the demo slider, this reads the actual last-30-day spend from the cached
+    # Unlike the demo slider, this reads the configured Unity Gateway budget spend, falling back to UTC calendar-month
     # system-tables overview and applies the admin's per-threshold action (cap the
     # ceiling tier, or block) automatically as real spend rises toward the cap.
     budget_info = None
@@ -301,19 +301,30 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         # A what-if `consumedPct` override drives the budget as if spend were at that
         # level - it keeps the interactive "slide spend up, watch routing tighten" demo
         # working even when real month-to-date spend is ~0. Without it, enforce against
-        # REAL last-30-day spend from the cached system-tables overview.
+        # REAL configured budget spend, falling back to calendar month-to-date.
         cx_override = bud.get("consumedPct")
         simulated = demo and isinstance(cx_override, (int, float)) and not isinstance(cx_override, bool)
+        status = None
         spend_source = "simulated"
         if simulated:
             consumed_pct = max(0.0, min(100.0, float(cx_override)))
             mtd = cap * consumed_pct / 100.0
         else:
-            mtd = costcache.spend_month_to_date()
-            consumed_pct = min(100.0, mtd / cap * 100) if mtd is not None else None
-            spend_source = "system-tables-calendar-month"
+            from . import budgets
+            status = budgets.spend_status() if not demo else None
+            if status:
+                consumed_pct = float(status["consumedPct"])
+                mtd = status.get("spendUsd")
+                if mtd is None:
+                    mtd = cap * consumed_pct / 100.0
+                spend_source = status["source"]
+            else:
+                mtd = costcache.spend_month_to_date()
+                consumed_pct = min(100.0, mtd / cap * 100) if mtd is not None else None
+                spend_source = "system-tables-calendar-month"
         unavailable = bud.get("unavailableAction", "fail-closed")
-        budget_info = {"period": "calendar month-to-date UTC", "spendSource": spend_source,
+        budget_info = {"period": (status.get("period") or "configured Unity Gateway budget period")
+                       if not simulated and status else "calendar month-to-date UTC", "spendSource": spend_source,
                        "unavailableAction": unavailable, "spendAvailable": mtd is not None,
                        "simulation": simulated}
         if consumed_pct is None and unavailable != "fail-open":
@@ -449,7 +460,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     output_config = {**gr, "enabled": gr.get("enabled") and gr.get("outputEnabled", True)}
     scanned, output_findings = controls.scan_messages([{"content": answer}], output_config)
     if output_findings and gr.get("mode", "block") == "block":
-        raise ProxyError(400, "App-layer output guardrail blocked response", "output_guardrail_block")
+        raise ProxyError(400, "App-layer output guardrail blocked response", "output_guardrail_block",
+                         controls.guardrail_receipt(output_findings, "block"))
     answer = scanned[0]["content"]
 
     # ---- Cost / savings (vs the priciest candidate that was on the table) ----
@@ -508,8 +520,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     resp = _openai_response(served, answer, in_tok, out_tok, finish)
     # Store the served answer so a semantically-equivalent prompt is a hit next time.
     if sc_on and answer and not answer.startswith("[error"):
-        _sem.put(cache_prompt, resp, {
+        _sem.put(prompt, resp, {
             "servedShort": served.short, "servedId": served.id, "servedTier": served.tier,
-            "costUsd": cost, "inTok": in_tok, "outTok": out_tok, "complexity": cx,
-        }, embedding=sc_emb)
+            "answerCostUsd": answer_cost, "costUsd": cost, "inTok": in_tok, "outTok": out_tok, "complexity": cx,
+        }, embedding=sc_emb, scope=scope)
     return resp, finops
