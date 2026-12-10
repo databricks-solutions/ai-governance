@@ -232,7 +232,7 @@ def test_continuations_sum_all_billed_input(monkeypatch):
                 "usage": {"prompt_tokens": it, "completion_tokens": ot}}
         return SimpleNamespace(status_code=200, text="", json=lambda: data, raise_for_status=lambda: None)
     monkeypatch.setattr(requests, "post", post)
-    result = models.live_chat(models.registry()[0], [{"role": "user", "content": "question"}])
+    result = models._run_chat(models.registry()[0], [{"role": "user", "content": "question"}], 100, 0.0)
     assert result["input_tokens"] == 90
     assert result["logical_input_tokens"] == 10
     assert result["output_tokens"] == 12
@@ -258,3 +258,25 @@ def test_requester_model_pricing_and_all_team_members(monkeypatch):
     assert overview["byGroup"][0]["cost"] == pytest.approx(per_user * 30)
     assert all(row["cost"] == pytest.approx(per_user) for row in overview["byUser"])
     assert "GROUP BY 1,2,3" in next(sql for sql in seen if "requester_type" in sql)
+
+
+def test_budget_policy_persists(monkeypatch):
+    from backend import lakebase
+    monkeypatch.setattr(authz, "load_config", lambda: {"demoMode": True})
+    saved = {}
+    def put(key, payload):
+        saved[key] = payload
+        return True
+    monkeypatch.setattr(lakebase, "put", put)
+    budget = {"enabled": True, "capUsd": 100, "unavailableAction": "fail-open"}
+    response = TestClient(app).post("/api/gateway/policy", json={"budget": budget})
+    assert response.status_code == 200
+    assert saved["router_policy"]["budget"] == budget
+
+
+def test_pinned_model_cannot_bypass_budget(monkeypatch):
+    monkeypatch.setattr(costcache, "spend_month_to_date", lambda: 95)
+    with pytest.raises(proxy.ProxyError, match="budget ceiling"):
+        serve(requested_model=models.cheapest_of_tier("frontier").id,
+              options={"budget": {"enabled": True, "capUsd": 100,
+                                  "openOnlyAtPct": 90, "openOnlyAction": "small-oss"}})

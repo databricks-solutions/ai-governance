@@ -80,8 +80,7 @@ def _saved_policy() -> dict:
 
 
 def effective_policy(options: dict | None) -> dict:
-    """Merge the saved server-side policy with any per-request `finops` override
-    (the override wins). Candidates default to the full curated registry."""
+    """Apply request restrictions without replacing saved mandatory controls."""
     base = _saved_policy()
     try:
         o = controls.policy(base, options)
@@ -241,6 +240,7 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
             cached = dict(hit["response"])
             cached["id"] = "chatcmpl-" + uuid.uuid4().hex[:24]
             cached["created"] = int(time.time())
+            cached["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             finops = {
                 "requestedModel": requested_model or "finops-auto",
                 "mode": "auto" if is_auto else "passthrough",
@@ -259,7 +259,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
                 "baselineModel": meta.get("servedShort", "cache"),
                 "savingsUsd": saved - embedding_cost,
                 "savingsPct": (saved - embedding_cost) / saved * 100 if saved > 0 else 0.0,
-                "inputTokens": 0, "outputTokens": 0,
+                "inputTokens": 0, "outputTokens": 0, "billedInputTokens": 0,
+                "logicalInputTokens": max(1, len(prompt) // 4),
                 "latencyMs": round((time.monotonic() - t0) * 1000),
                 "candidates": [m.short for m in candidates],
                 "guardrail": guard_note,
@@ -294,7 +295,7 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     budget_info = None
     ceiling_rank = _RANK["frontier"]  # no cap by default
     bud = pol.get("budget") or {}
-    if is_auto and bud.get("enabled") and bud.get("capUsd"):
+    if bud.get("enabled") and bud.get("capUsd"):
         from . import costcache
         cap = float(bud["capUsd"])
         # A what-if `consumedPct` override drives the budget as if spend were at that
@@ -342,6 +343,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         return min(ms, key=lambda m: m.cost_usd(in_est, out_est))
 
     if not is_auto:
+        if _RANK[candidates[0].tier] > ceiling_rank:
+            raise ProxyError(429, "Requested model exceeds budget ceiling", "budget_block")
         chosen = candidates[0]  # passthrough: govern the one endpoint the caller named
     else:
         base_rank = _RANK[base_req]

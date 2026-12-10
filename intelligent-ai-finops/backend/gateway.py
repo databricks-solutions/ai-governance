@@ -271,9 +271,11 @@ def classify_complexity(prompt: str, model_id: str, with_cost: bool = False):
         "Judge difficulty, not length. Respond with ONLY the integer.\n\n"
         f"Question:\n{prompt}"
     )
+    classifier_cost = 0.0
     try:
         r = models.live_query(models.by_id(model_id), rubric, max_tokens=8, temperature=0.0,
                               tags={"routing": "classifier"})
+        classifier_cost = r["cost_usd"]
         m = re.search(r"\d{1,3}", r.get("answer") or "")
         if m:
             score = max(0, min(100, int(m.group())))
@@ -281,7 +283,7 @@ def classify_complexity(prompt: str, model_id: str, with_cost: bool = False):
     except Exception:  # noqa: BLE001 - fall back to the heuristic classifier
         pass
     score = routing.classify(prompt or "")
-    return (score, 0.0) if with_cost else score
+    return (score, classifier_cost) if with_cost else score
 
 
 def run(selected_ids: list[str], features: list[str], complexity: int | None = None,
@@ -539,7 +541,14 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
                                                "required_tier": base_req, "complexity": cx})
                 answer = live["answer"] or "(no answer returned)"
                 in_tok, out_tok, latency = live["input_tokens"], live["output_tokens"], live["latency_ms"]
-                judge_score, judge_reason = judge.score_and_reason(prompt or "", answer)
+                from .appconfig import load_config
+                try:
+                    if load_config()["judgeEnabled"]:
+                        judge_score, judge_reason = judge.score_and_reason(prompt or "", answer)
+                    else:
+                        judge_score, judge_reason = None, "Judge disabled"
+                except Exception:  # noqa: BLE001 - optional judging must not retry inference
+                    judge_score, judge_reason = None, "Judge unavailable"
                 served = cand
                 if idx > 0:  # the routed model failed; a fallback served
                     fb_fired = True
