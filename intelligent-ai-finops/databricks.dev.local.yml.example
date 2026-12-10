@@ -16,7 +16,7 @@ targets:
     # grant SQL). Only valid because these resources EXIST in your workspace; a blank/missing
     # resource fails deploy, which is why they live in this gitignored override, not the
     # committed base app. Lakebase is NOT attached: autoscaling federates the SP via
-    # `databricks postgres create-role ... SERVICE_PRINCIPAL` (see V2_SETUP.md), and the app
+    # `databricks postgres create-role ... SERVICE_PRINCIPAL` (see docs/setup.md), and the app
     # connects with the LAKEBASE_ENDPOINT/HOST env.
     resources:
       apps:

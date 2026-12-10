@@ -1,0 +1,38 @@
+name: Intelligent AI FinOps
+
+on:
+  push:
+    paths:
+      - 'intelligent-ai-finops/**'
+      - '.github/workflows/intelligent-ai-finops.yml'
+  pull_request:
+    paths:
+      - 'intelligent-ai-finops/**'
+      - '.github/workflows/intelligent-ai-finops.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: intelligent-ai-finops
+    env:
+      FINOPS_DEMO_MODE: 'true'
+      FINOPS_DATA_SOURCE: demo
+      PIP_INDEX_URL: https://pypi.org/simple
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest tests/ -q
+      - run: ruff check backend conftest.py tests
+      - run: npm ci && npm run test && npm run typecheck && npm run build

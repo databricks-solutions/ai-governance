@@ -1,4 +1,4 @@
-# Backend dependencies - pinned to audited versions (see DEPENDENCIES.md).
+# Backend dependencies - pinned to audited versions (see ../DEPENDENCIES.md).
 # All permissive OSS licenses (MIT / BSD-3-Clause / Apache-2.0); no copyleft.
 fastapi==0.162.0            # MIT - web framework (serves ./dist + /api)
 uvicorn[standard]==0.54.0   # BSD-3-Clause - ASGI server
