@@ -260,3 +260,9 @@ def clear() -> None:
         _store.clear()
         _stats.update({"hits": 0, "misses": 0, "savedUsd": 0.0})
     lakebase.with_conn(lambda cur: cur.execute("DELETE FROM finops.semcache"))
+
+
+def embedding_cost(text: str) -> float:
+    """Published embedding estimate; configurable USD per million input tokens."""
+    rate = float(os.environ.get("FINOPS_EMBED_USD_PER_1M", "0.10"))
+    return max(1, len(text) / 4) * rate / 1e6

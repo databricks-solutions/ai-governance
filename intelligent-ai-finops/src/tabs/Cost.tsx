@@ -12,7 +12,7 @@ import { getCodingAgents, getReliability, type CodingAgents as CodingAgentsData,
 // dashboard (requests · latency · cost by endpoint) plus the two things it doesn't
 // give you out of the box: forward projection and the savings from routing.
 
-const usd = (n: number) => formatMoney(n); // table cells / tiles
+const usd = (n: number | null) => formatMoney(n); // table cells / tiles
 const perQ = (n: number) => formatPerQuery(n); // per-query figures
 const pct = (n: number) => formatPercent(n);
 // Compact count formatter (8.3k / 1.2M) for the daily-trend charts and tiles.
@@ -41,7 +41,7 @@ const latOf = (r: RunRecord) => r.latencyMs ?? TIER_LAT[r.tier];
 // ---- V2: real cost/usage from Unity Catalog system tables --------------------
 interface CostOverview {
   source: string; costSource?: string; windowDays: number;
-  totals: { spendUsd: number; requests: number };
+  totals: { spendUsd: number; requests: number; unpriced?: boolean };
   byModel: { model: string; tier: Tier; cost: number; count: number; avgLatencyMs: number; p50LatencyMs?: number; p95LatencyMs?: number }[];
   byModelTruncated?: { shown: number; total: number; hiddenUsd: number; billedSpendGroups: number | null } | null;
   byTier: { tier: Tier; cost: number; count: number }[];
@@ -344,7 +344,7 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
             </table>
           </div>
         )}
-        <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">Usage live from <span className="text-white/55">system.ai_gateway.usage</span> via the app's service principal. Cost source: <span className="text-white/55">{data.costSource ?? 'system.billing'}</span>.</p>
+        <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">Usage live from <span className="text-white/55">system.ai_gateway.usage</span> via the app's service principal. {data.totals.unpriced && <span>Unpriced models: totals incomplete. </span>}Cost source: <span className="text-white/55">{data.costSource ?? 'system.billing'}</span>.</p>
       </section>
     </div>
   );

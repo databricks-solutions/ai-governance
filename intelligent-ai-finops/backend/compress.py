@@ -35,12 +35,9 @@ _FILLER = re.compile(
 
 def compress_prompt(text: str | None) -> dict:
     original = text or ""
-    c = original
-    c = _FILLER.sub("", c)                       # drop polite filler
-    c = re.sub(r"[ \t]{2,}", " ", c)             # collapse runs of spaces
-    c = re.sub(r"\n{3,}", "\n\n", c)             # collapse blank lines
-    c = re.sub(r"\s+([.,;:!?])", r"\1", c)       # tighten punctuation spacing
-    c = re.sub(r"[ \t]{2,}", " ", c).strip()
+    # Structured and quoted inputs retain their exact bytes.
+    protected = any(ch in original for ch in ("`", "'", '"')) or re.search(r"(?m)^\s+\S", original)
+    c = original if protected else _FILLER.sub("", original)
     before, after = _tok(original), _tok(c)
     win = after < before
     sent = after if win else before  # the original is sent when compression doesn't help

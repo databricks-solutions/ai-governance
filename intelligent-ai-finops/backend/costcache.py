@@ -47,3 +47,18 @@ def spend_last_30d() -> float | None:
     if ov.get("source") != "system_tables":
         return None
     return float((ov.get("totals") or {}).get("spendUsd") or 0.0)
+
+
+def spend_month_to_date() -> float | None:
+    """Calendar month-to-date UTC billed spend; failures never imply zero."""
+    cfg = load_config()
+    if cfg.get("demoMode") or cfg.get("dataSource") != "system_tables" or not cfg.get("warehouseId"):
+        return None
+    from . import datasource
+    sql = datasource.spend_cte_sql(32)
+    sql += " SELECT sum(usd) AS usd FROM all_spend WHERE usage_date >= date_trunc('MONTH', current_date())"
+    try:
+        rows = datasource._run(cfg["warehouseId"], sql)
+        return float(rows[0]["usd"] or 0) if rows else 0.0
+    except Exception:  # noqa: BLE001 - unavailable invokes configured budget behavior
+        return None

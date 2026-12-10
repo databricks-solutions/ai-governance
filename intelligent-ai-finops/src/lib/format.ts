@@ -17,7 +17,8 @@ const smallAmount = (a: number): string => {
 // Hero and section-level totals: $154K, $2.1M, $26.1K, $2,175, $0.
 // Two-significant compaction above $10K; whole dollars in the thousands; a
 // sub-dollar amount keeps enough precision to never collapse to "$0".
-export function formatHeadline(n: number): string {
+export function formatHeadline(n: number | null): string {
+  if (n === null) return "Unpriced";
   if (!isFinite(n)) return '$0';
   const sign = n < 0 ? '-' : '';
   const a = Math.abs(n);
@@ -30,7 +31,8 @@ export function formatHeadline(n: number): string {
 }
 
 // Table cells and tiles: $2,175, $71.51, $6.45. Sub-dollar keeps precision.
-export function formatMoney(n: number): string {
+export function formatMoney(n: number | null): string {
+  if (n === null) return "Unpriced";
   if (!isFinite(n)) return '$0';
   const sign = n < 0 ? '-' : '';
   const a = Math.abs(n);

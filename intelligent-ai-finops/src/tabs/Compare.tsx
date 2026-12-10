@@ -1,3 +1,4 @@
+import { PostStream } from '../api/postStream';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useConfig } from '../api/useConfig';
 import { useSession } from '../store/session';
@@ -98,7 +99,7 @@ export function Compare() {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [ctxOpen, setCtxOpen] = useState<Record<number, boolean>>({});
   const [tokOpen, setTokOpen] = useState<Record<number, boolean>>({});
-  const sourcesRef = useRef<EventSource[]>([]);
+  const sourcesRef = useRef<PostStream[]>([]);
   const timersRef = useRef<number[]>([]);
   const lastPromptRef = useRef('');  // the prompt of the most recent run, so Retry always re-fires all 3 lanes
   const clearTimers = () => { timersRef.current.forEach((t) => clearTimeout(t)); timersRef.current = []; };
@@ -168,7 +169,7 @@ export function Compare() {
     const laneModelIds = lanes.map((l) => l.modelId);
     const total = lanes.length;
 
-    const resolve = (i: number, patch: Partial<RunData>, es: EventSource) => {
+    const resolve = (i: number, patch: Partial<RunData>, es: PostStream) => {
       if (done.has(i)) return;
       done.add(i);
       es.close();
@@ -178,7 +179,7 @@ export function Compare() {
     };
 
     lanes.forEach((lane, i) => {
-      const es = new EventSource(`/api/compare/lane?prompt=${encodeURIComponent(basePrompt)}&modelId=${encodeURIComponent(lane.modelId)}&judgeModel=${encodeURIComponent(judgeModel)}`);
+      const es = new PostStream({ prompt: basePrompt, modelId: lane.modelId, judgeModel });
       sourcesRef.current.push(es);
       es.onmessage = (ev) => {
         const d = JSON.parse(ev.data);
@@ -207,7 +208,7 @@ export function Compare() {
     if (!p) return;
     const modelId = lanes[i].modelId;
     setLanes((ls) => ls.map((l, j) => (j === i ? { ...l, run: streamingRun() } : l)));
-    const es = new EventSource(`/api/compare/lane?prompt=${encodeURIComponent(p)}&modelId=${encodeURIComponent(modelId)}&judgeModel=${encodeURIComponent(judgeModel)}`);
+    const es = new PostStream({ prompt: p, modelId, judgeModel });
     sourcesRef.current.push(es);
     let settled = false;
     const settle = (patch: Partial<RunData>) => {

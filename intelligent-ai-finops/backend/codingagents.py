@@ -167,6 +167,7 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
     harnesses: dict[str, dict] = {}
     devs: dict[str, dict] = {}
     total_cost = total_req = coding_cost = coding_req = 0.0
+    any_unpriced = False
 
     for r in rows:
         agent = r.get("coding_agent") or ""
@@ -183,11 +184,15 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
             cost = alloc.get(key, 0.0) * share
         else:
             cost = datasource._cost_usd(model, it, ot, d2u)
+        unpriced = cost is None
+        any_unpriced |= unpriced
+        cost = cost or 0.0
         label, coding = agent_label(agent)
 
         h = harnesses.setdefault(label, {"harness": label, "coding": coding, "requests": 0,
-                                         "sessions": 0, "costUsd": 0.0, "inTok": 0, "outTok": 0,
+                                         "sessions": 0, "costUsd": 0.0, "unpriced": False, "inTok": 0, "outTok": 0,
                                          "_latWeighted": 0.0, "_devs": set(), "_surfaces": set()})
+        h["unpriced"] |= unpriced
         h["sessions"] += int(r.get("sessions") or 0)
         if r.get("surface"):
             h["_surfaces"].add(r["surface"])
@@ -204,7 +209,8 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
             coding_cost += cost
             coding_req += req
             # Per-developer rollup is scoped to coding-agent traffic (the governance focus).
-            d = devs.setdefault(user, {"user": user, "requests": 0, "costUsd": 0.0, "_harness": {}})
+            d = devs.setdefault(user, {"user": user, "requests": 0, "costUsd": 0.0, "unpriced": False, "_harness": {}})
+            d["unpriced"] |= unpriced
             d["requests"] += req
             d["costUsd"] += cost
             d["_harness"][label] = d["_harness"].get(label, 0) + req
@@ -214,18 +220,18 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
         reqs = h["requests"] or 1
         by_harness.append({
             "harness": h["harness"], "coding": h["coding"], "requests": h["requests"],
-            "costUsd": h["costUsd"], "inTok": h["inTok"], "outTok": h["outTok"],
+            "costUsd": None if h["unpriced"] else h["costUsd"], "unpriced": h["unpriced"], "inTok": h["inTok"], "outTok": h["outTok"],
             "avgLatencyMs": round(h["_latWeighted"] / reqs), "developers": len(h["_devs"]),
             "sessions": h["sessions"], "surfaces": sorted(h["_surfaces"]),
         })
-    by_harness.sort(key=lambda x: -x["costUsd"])
+    by_harness.sort(key=lambda x: -(x["costUsd"] or 0))
 
     by_developer = []
     for d in devs.values():
         top = max(d["_harness"].items(), key=lambda kv: kv[1])[0] if d["_harness"] else "-"
         by_developer.append({"user": d["user"], "harness": top,
-                             "requests": d["requests"], "costUsd": d["costUsd"]})
-    by_developer.sort(key=lambda x: -x["costUsd"])
+                             "requests": d["requests"], "costUsd": None if d["unpriced"] else d["costUsd"], "unpriced": d["unpriced"]})
+    by_developer.sort(key=lambda x: -(x["costUsd"] or 0))
 
     return {
         "source": "system_tables",
@@ -247,7 +253,7 @@ def _compute(warehouse_id: str, days: int, dbu_to_usd: float | None) -> dict:
         "externalCost": "attributed" if billed else "unsupported in estimate mode",
         "windowDays": days,
         "totals": {
-            "requests": int(total_req), "costUsd": total_cost,
+            "requests": int(total_req), "costUsd": None if any_unpriced else total_cost, "unpriced": any_unpriced,
             "codingRequests": int(coding_req), "codingCostUsd": coding_cost,
             "codingDevelopers": len(devs),
             "codingSharePct": round(coding_cost / total_cost * 100, 1) if total_cost else 0.0,
