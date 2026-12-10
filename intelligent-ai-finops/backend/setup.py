@@ -1,15 +1,15 @@
-"""Deployment readiness + endpoint auto-discovery (customer-deployable checks).
+"""Deployment readiness + model-service auto-discovery (customer-deployable checks).
 
-`readiness()` verifies the things a customer needs wired up for V2 to run against
-their own workspace - a SQL warehouse, system-table grants, Model Serving
-endpoints, an embedding endpoint, and (optionally) Lakebase - and returns a
-green/red checklist with the exact fix for anything missing, so the app is
-self-diagnosing instead of relying on prose in a setup doc.
+`readiness()` verifies what a customer needs wired up for V2 against their own
+workspace - a SQL warehouse, system-table grants, Unity Gateway model services, an
+embedding model service, and (optionally) Lakebase - and returns a green/red checklist
+with the exact fix for anything missing.
 
-`discover()` lists the workspace's Model Serving endpoints and cross-references
-them against the curated registry: which registry models are actually deployed
-here (routable), which are missing, and which live endpoints are NOT in the
-registry (unpriced - flagged, never given a fabricated price).
+`discover()` lists the Unity Gateway model services the app identity can see
+(`system.ai` plus FINOPS_MODEL_SERVICE_SCHEMAS) and cross-references them against the
+curated registry: which registry models are available here (routable), which are
+missing, and which visible services are NOT in the registry (unpriced - flagged, never
+given a fabricated price). Routing candidates are intersected with this set.
 """
 from __future__ import annotations
 
@@ -17,30 +17,30 @@ from .appconfig import load_config
 
 
 def discover() -> dict:
-    """Cross-reference the curated registry against the workspace's live serving
-    endpoints. Never fabricates a price for an endpoint we don't have a rate for."""
+    """Cross-reference the curated registry against the visible model services."""
     from . import models as reg
+    from . import unitygateway as ug
     reg_ids = {m.id for m in reg.registry()}
     live: list[str] = []
+    error = None
     try:
-        from databricks.sdk import WorkspaceClient
-        w = WorkspaceClient()
-        for e in w.serving_endpoints.list():
-            if getattr(e, "name", None):
-                live.append(e.name)
-    except Exception:  # noqa: BLE001 - discovery is best-effort
-        pass
+        live = ug.list_model_services()
+    except Exception as e:  # noqa: BLE001 - discovery is best-effort
+        error = str(e)[:160]
     live_set = set(live)
-    present = sorted(reg_ids & live_set)         # registry models deployed here → routable
-    missing = sorted(reg_ids - live_set)         # registry models NOT deployed here
-    extra = sorted(live_set - reg_ids)           # live endpoints not priced in the registry
+    present = sorted(reg_ids & live_set)
+    missing = sorted(reg_ids - live_set)
+    extra = sorted(live_set - reg_ids)
     return {
+        "source": "unity-gateway-model-services",
+        "parents": ug.service_parents(),
         "liveCount": len(live),
         "registryCount": len(reg_ids),
         "present": present,
         "missing": missing,
-        "extra": extra[:25],  # unpriced: surface, don't price
+        "extra": extra[:25],
         "extraCount": len(extra),
+        "error": error,
     }
 
 
@@ -64,26 +64,36 @@ def readiness() -> dict:
         "id": "system_tables", "label": "Unity Catalog system tables readable",
         "ok": st_ok,
         "detail": "reading system.ai_gateway.usage" if st_ok else (ov.get("error") or "not reachable (running in demo mode)"),
-        "fix": "Grant the app service principal SELECT on system.ai_gateway / system.serving and USE on the warehouse.",
+        "fix": "Grant the app service principal SELECT on system.ai_gateway and USE on the warehouse.",
     })
 
-    # Serving-endpoint discovery.
+    # Billed cost (optional grant: without it the Cost tab uses the labelled estimate).
+    billed = st_ok and ov.get("costSource", "").startswith("system.billing")
+    checks.append({
+        "id": "billing", "label": "Billed cost readable (system.billing)", "optional": True,
+        "ok": billed,
+        "detail": ov.get("costSource") or "n/a",
+        "fix": "Grant the app service principal SELECT on system.billing.usage and system.billing.list_prices.",
+    })
+
+    # Unity Gateway model-service discovery.
     disc = discover()
     checks.append({
-        "id": "endpoints", "label": "Model Serving endpoints discovered",
-        "ok": disc["liveCount"] > 0,
-        "detail": f"{disc['liveCount']} endpoints live · {len(disc['present'])}/{disc['registryCount']} registry models routable"
-                  + (f" · {disc['extraCount']} unpriced" if disc["extraCount"] else ""),
-        "fix": "Deploy or grant CAN_QUERY on the pay-per-token / provisioned endpoints you want to route to.",
+        "id": "endpoints", "label": "Unity Gateway model services discovered",
+        "ok": disc["liveCount"] > 0 and len(disc["present"]) > 0,
+        "detail": f"{disc['liveCount']} model services visible · {len(disc['present'])}/{disc['registryCount']} registry models routable"
+                  + (f" · {disc['extraCount']} unpriced" if disc["extraCount"] else "")
+                  + (f" · {disc['error']}" if disc.get("error") else ""),
+        "fix": "GRANT USE CATALOG, USE SCHEMA and EXECUTE on the model services (e.g. system.ai.*) to the app service principal.",
     })
 
-    # Embedding endpoint (semantic cache).
+    # Embedding model service (semantic cache).
     emb_ok = semcache.embed("readiness probe") is not None
     checks.append({
-        "id": "embedding", "label": "Embedding endpoint (semantic cache)",
+        "id": "embedding", "label": "Embedding model service (semantic cache)",
         "ok": emb_ok,
         "detail": semcache._EMBED_ENDPOINT + (" reachable" if emb_ok else " unreachable"),
-        "fix": "Ensure the embedding endpoint exists and the app SP has CAN_QUERY (or set FINOPS_EMBED_ENDPOINT).",
+        "fix": "GRANT EXECUTE on the embedding model service (default system.ai.gte-large-en) to the app SP, or set FINOPS_EMBED_SERVICE.",
     })
 
     # Lakebase durable cache (optional - the app degrades to in-process without it).

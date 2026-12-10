@@ -2,8 +2,8 @@
 
 The biggest single FinOps lever: if a question (or a paraphrase of it) has already
 been answered, return the stored answer instead of paying a model again. We embed
-the prompt with a real Databricks embedding endpoint (default databricks-gte-large-en,
-1024-dim), and on a new request find the nearest cached prompt by cosine similarity;
+the prompt with a Unity Gateway embedding model service (default system.ai.gte-large-en,
+1024-dim, called on /ai-gateway/mlflow/v1/embeddings with request tags), and on a new request find the nearest cached prompt by cosine similarity;
 above the threshold it's a HIT (no model call, full answer cost saved).
 
 Two tiers, mirroring the rest of the app:
@@ -31,8 +31,22 @@ import threading
 import time
 
 from . import lakebase
+from . import unitygateway as ug
 
-_EMBED_ENDPOINT = os.environ.get("FINOPS_EMBED_ENDPOINT", "databricks-gte-large-en")
+
+def _embed_service() -> str:
+    """Embedding model service: FINOPS_EMBED_SERVICE, else config/models.yaml
+    `embedding_service`. A legacy FINOPS_EMBED_ENDPOINT (`databricks-gte-large-en`) is
+    still honoured and mapped to its `system.ai.*` service."""
+    from .appconfig import load_config
+    from .models import canonical_id
+    legacy = os.environ.get("FINOPS_EMBED_ENDPOINT")
+    if legacy and not os.environ.get("FINOPS_EMBED_SERVICE"):
+        return canonical_id(legacy)
+    return load_config().get("embeddingService") or "system.ai.gte-large-en"
+
+
+_EMBED_ENDPOINT = _embed_service()  # name kept for callers (setup.py, stats)
 _MAX_ENTRIES = int(os.environ.get("FINOPS_SEMCACHE_MAX", "500"))
 _TTL_S = float(os.environ.get("FINOPS_SEMCACHE_TTL_S", "3600"))
 # Durable (L2) freshness window: longer than L1 (it persists across restarts) but
@@ -47,7 +61,7 @@ _stats = {"hits": 0, "misses": 0, "savedUsd": 0.0}
 
 
 def embed(text: str) -> list[float] | None:
-    """Embed one string via the Databricks embedding endpoint. Returns None on any
+    """Embed one string via the Unity Gateway embeddings path. Returns None on any
     failure so the caller degrades to a normal (uncached) serve."""
     text = (text or "").strip()
     if not text:
@@ -59,8 +73,10 @@ def embed(text: str) -> list[float] | None:
         w = WorkspaceClient()
         host = w.config.host.rstrip("/")
         auth = w.config.authenticate()
-        url = f"{host}/serving-endpoints/{_EMBED_ENDPOINT}/invocations"
-        resp = requests.post(url, headers=auth, json={"input": [text]}, timeout=15)
+        tags = ug.request_tags(tier="embedding", routing="semantic-cache")
+        url, headers, payload = ug.build_request(host, auth, _EMBED_ENDPOINT, {"input": [text]},
+                                                 tags, kind="embeddings")
+        resp = requests.post(url, headers=headers, json=payload, timeout=15)
         resp.raise_for_status()
         data = resp.json().get("data") or []
         if data and isinstance(data[0], dict):
@@ -104,7 +120,7 @@ def _durable_put(prompt: str, emb: list[float], response: dict, meta: dict) -> N
     vec, sal = _vec_literal(emb), _salient_str(prompt)
 
     def _w(cur):
-        # Dedup the exact prompt per serving endpoint (refresh, don't accumulate
+        # Dedup the exact prompt per model service (refresh, don't accumulate
         # duplicates; keyed on the endpoint too since lookups are model-scoped, so one
         # model's answer doesn't evict another's) + prune the expired tail, so the table
         # stays bounded to roughly the TTL window of distinct prompts.

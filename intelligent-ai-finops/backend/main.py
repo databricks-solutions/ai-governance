@@ -2,7 +2,8 @@
 
 Serves the built React frontend (./dist) as static files and exposes /api.
 Demo mode synthesises realistic numbers so the app runs offline; live mode
-(FINOPS_DEMO_MODE=false) has Compare call real Model Serving (FMAPI). The
+(FINOPS_DEMO_MODE=false) calls Unity Gateway model services
+(/ai-gateway/mlflow/v1/chat/completions, request tags on every call). The
 engines live in the sibling modules: compare, gateway, judge, models, pipeline.
 """
 import time
@@ -67,7 +68,7 @@ def health():
 
 @app.get("/api/config")
 def get_config():
-    """Curated model registry (with real DBU-derived prices), policy, flags (§4)."""
+    """Curated model-service registry (rate-card estimates + lifecycle), policy, flags (§4)."""
     cfg = load_config()
     return JSONResponse({**cfg, "models": models.registry_dicts()})
 
@@ -75,7 +76,7 @@ def get_config():
 @app.get("/api/cost/overview")
 def cost_overview(days: int = 30):
     """V2: REAL cost/usage from Unity Catalog system tables, read via the warehouse as
-    the App's service principal (needs the grants in V2_SETUP.md). Cached 5 min so the
+    the App's service principal (needs the grants in docs/setup.md). Cached 5 min so the
     tab is snappy; warmed at startup so the first view doesn't wait on a cold scan."""
     from . import costcache
     return JSONResponse(costcache.overview(days))
@@ -94,11 +95,10 @@ def _warm_cost_cache():
 
 @app.get("/api/coding-agents")
 def coding_agents(days: int = 30):
-    """Coding-agent cost tracker: per-harness (Claude Code / Codex / Cursor / SDKs)
-    and per-developer spend, classified from system.ai_gateway.usage.user_agent and
-    priced with the published DBU rate card. Real data; cached 5 min. The #1
-    Unity Gateway adoption motion. Returns {"source":"unavailable"} if system tables can't be
-    read (app never hard-fails)."""
+    """Coding-agent cost tracker: per-agent (Claude Code / Codex / Cursor ...) and
+    per-developer spend, attributed by system.ai_gateway.usage.session_metadata.coding_agent
+    and priced from system.billing (allocated by token share). Cached 5 min. Returns
+    {"source":"unavailable"} if system tables can't be read (app never hard-fails)."""
     from . import codingagents
     return JSONResponse(codingagents.overview(days))
 
@@ -114,11 +114,8 @@ def reliability(days: int = 30):
 
 @app.get("/api/governance/config")
 def governance_config(models: str = ""):
-    """V2: the LIVE legacy per-endpoint Unity Gateway config.
-
-    Reads the serving-endpoint `ai_gateway` block via the SDK + caches in-process:
-    usage tracking, rate limits, guardrails, inference tables, fallbacks.
-    """
+    """The LIVE Unity Gateway config of each model service (rate limits, fallback
+    destinations, inference table, destinations). Usage tracking is automatic."""
     from . import governance
     from . import models as model_registry
     ids = [m for m in models.split(",") if m] or [m.id for m in model_registry.registry()]
@@ -126,24 +123,41 @@ def governance_config(models: str = ""):
 
 
 class GatewayUpdateIn(BaseModel):
-    model: str          # serving-endpoint id
-    patch: dict         # ai_gateway fields to set, e.g. {"rate_limits": [...]} or {"usage_tracking_config": {"enabled": true}}
+    model: str          # model-service name, e.g. system.ai.gpt-oss-20b
+    patch: dict         # {update_mask_path: value}, e.g. {"config.rate_limits": [...]}
 
 
 @app.post("/api/governance/update")
 def governance_update(body: GatewayUpdateIn, request: Request):
-    """V2: WRITE the legacy per-endpoint Unity Gateway config AS THE SIGNED-IN USER.
-
-    Writes the serving-endpoint `ai_gateway` block with Databricks Apps
-    on-behalf-of-user auth. System pay-per-token endpoints are platform-managed - the app SP
-    can't manage them, but a human admin can, so we execute the write with the user's
-    forwarded token. Returns the refreshed live config + whether it ran as the user."""
+    """PATCH a model service's Unity Gateway config AS THE SIGNED-IN USER (Databricks Apps
+    on-behalf-of-user token). Allowed paths: config.rate_limits,
+    config.routing.fallback.destinations, config.inference_table. The caller needs MANAGE
+    on the service. Returns the refreshed live config + whether it ran as the user."""
     from . import governance
     user_token = request.headers.get("x-forwarded-access-token")
     try:
-        cfg = governance.set_endpoint_gateway(body.model, body.patch, user_token=user_token)
+        cfg = governance.set_service_config(body.model, body.patch, user_token=user_token)
         return JSONResponse({"ok": True, "config": cfg, "asUser": bool(user_token)})
     except Exception as e:  # noqa: BLE001 - surface a visible error, never hang
+        return JSONResponse({"ok": False, "error": str(e)[:200], "asUser": bool(user_token)})
+
+
+class GrantIn(BaseModel):
+    model: str          # model-service name
+    principal: str      # user email, account group, or service-principal application id
+
+
+@app.post("/api/governance/grant")
+def governance_grant(body: GrantIn, request: Request):
+    """GRANT EXECUTE on a model service (the UC privilege that replaces serving-endpoint
+    CAN_QUERY), as the signed-in user. USE CATALOG / USE SCHEMA on the parents are not
+    changed here."""
+    from . import governance
+    user_token = request.headers.get("x-forwarded-access-token")
+    try:
+        return JSONResponse({"ok": True, **governance.grant_execute(body.model, body.principal, user_token=user_token),
+                             "asUser": bool(user_token)})
+    except Exception as e:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(e)[:200], "asUser": bool(user_token)})
 
 
@@ -182,12 +196,14 @@ def gateway_run(body: GatewayIn, request: Request):
 
 class FallbackPolicyIn(BaseModel):
     enabled: bool = True
-    order: list[str] = []  # ordered serving-endpoint ids: primary first, then fallbacks
+    order: list[str] = []  # ordered model-service names: primary first, then fallbacks
 
 
 @app.get("/api/governance/fallback")
 def get_fallback_policy():
-    """The saved app-level fallback policy (durable in Lakebase; falls back to empty)."""
+    """The saved APP-SIDE fallback policy (durable in Lakebase). Non-authoritative: the
+    model service's Unity Gateway fallback destinations are the source of truth; this
+    order is used only in demo mode or with FINOPS_APP_FALLBACK=true."""
     from . import lakebase
     saved = lakebase.get("fallback_policy", max_age_s=10**9)  # no expiry - it's config, not a cache
     return JSONResponse(saved or {"enabled": True, "order": []})
@@ -196,7 +212,7 @@ def get_fallback_policy():
 @app.post("/api/governance/fallback")
 def save_fallback_policy(body: FallbackPolicyIn):
     """Persist the admin's fallback policy to Lakebase so it survives restarts/replicas.
-    The gateway enforces it at serve time (app-level failover). Degrades to in-memory
+    Used only as the labelled app-side fallback (see get_fallback_policy). Degrades to in-memory
     only (returns saved:false) if Lakebase is unreachable."""
     from . import lakebase
     payload = {"enabled": body.enabled, "order": body.order}
@@ -207,12 +223,13 @@ def save_fallback_policy(body: FallbackPolicyIn):
 # ---- Real inference proxy: the app IS the gateway --------------------------
 # `POST /v1/chat/completions` is OpenAI-compatible, so a customer points their
 # existing OpenAI SDK at this app and every call is routed to the cheapest
-# sufficient model, guardrailed, rate-limited, compressed, and served with a
-# fallback chain. The extra `x_finops` field (+ x-finops-* headers) reports the
-# routing decision, cost, and savings. `finops-auto` lets the router pick;
-# a real endpoint id governs + passes through to that one endpoint.
+# sufficient Unity Gateway model service, guardrailed, compressed, and served on
+# /ai-gateway/mlflow/v1 with request tags (rate limits + fallbacks are enforced by
+# Unity Gateway on the model service). The extra `x_finops` field (+ x-finops-*
+# headers) reports the routing decision, cost estimate, and savings. `finops-auto`
+# lets the router pick; a model-service name governs + passes through to it.
 class RouterPolicyIn(BaseModel):
-    models: list[str] | None = None      # candidate serving-endpoint ids
+    models: list[str] | None = None      # candidate model-service names
     bands: list[dict] | None = None      # complexity bands [{label,min,max,tier}]
     policy: dict | None = None           # {mode:"bands"|"criteria", text|rules}
     routerModel: str | None = None       # routing LLM that classifies complexity
@@ -269,8 +286,8 @@ async def save_app_config(request: Request):
 
 @app.get("/api/setup/readiness")
 def setup_readiness():
-    """Deployment readiness: green/red checks (warehouse, system tables, serving
-    endpoints, embedding, Lakebase) + serving-endpoint auto-discovery, so a customer
+    """Deployment readiness: green/red checks (warehouse, system tables, billing, model
+    services, embedding, Lakebase) + model-service auto-discovery, so a customer
     can self-diagnose standing V2 up in their own workspace."""
     from . import setup as _setup
     return JSONResponse(_setup.readiness())
@@ -291,8 +308,8 @@ def tools_discover():
 
 @app.get("/api/models/discover")
 def models_discover():
-    """Which registry models are actually deployed here (routable), which are missing,
-    and which live endpoints are unpriced (flagged, never given a fabricated price)."""
+    """Which registry model services are available here (routable), which are missing,
+    and which visible services are unpriced (flagged, never given a fabricated price)."""
     from . import setup as _setup
     return JSONResponse(_setup.discover())
 
@@ -316,8 +333,8 @@ def gateway_cache_clear():
 @app.post("/v1/chat/completions")
 async def openai_chat(request: Request):
     """OpenAI-compatible chat completions, routed + governed by the FinOps gateway.
-    Point any OpenAI client here (base_url = this app + /v1). `model` is a real
-    endpoint id (governed passthrough) or 'finops-auto' (the router picks). The
+    Point any OpenAI client here (base_url = this app + /v1). `model` is a model-service
+    name (governed passthrough) or 'finops-auto' (the router picks). The
     response carries an extra `x_finops` receipt and x-finops-* headers."""
     import json
 

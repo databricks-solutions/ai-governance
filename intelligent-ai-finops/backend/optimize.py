@@ -51,7 +51,7 @@ def optimize_prompt(prompt: str, demo: bool = True, model_id: str | None = None)
     except KeyError:
         m = models.frontier_model()
     try:
-        res = models.live_query(m, _META.format(prompt=prompt), max_tokens=800)
+        res = models.live_query(m, _META.format(prompt=prompt), max_tokens=800, tags={"routing": "optimizer"})
         opt = (res.get("answer") or "").strip().strip('"') or prompt
     except Exception as e:  # noqa: BLE001 - degrade gracefully, keep the original prompt
         return {"optimized": prompt, "changed": False, "note": f"optimizer unavailable: {str(e)[:120]}"}

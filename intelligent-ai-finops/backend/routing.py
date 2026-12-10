@@ -3,7 +3,7 @@ RoutingReceipt (§4, §7). The frontend never computes cost - this module (or th
 live serving path) is the single source of the numbers.
 
 Demo mode synthesises complexity, latency and judge scores; live mode calls a
-small classifier endpoint and the chosen serving endpoint. Either way the shape
+small classifier model service and the chosen model service. Either way the shape
 returned is identical, so the UI is oblivious to which mode produced it.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ _HARD = re.compile(r"why|prove|reconcile|design|architect|debug|justify|strategy
 
 def classify(prompt: str) -> int:
     """Score prompt complexity 0–100. Demo heuristic mirrors the prototype; the
-    live path would call a small serving endpoint instead of this regex."""
+    live path would call a small model service instead of this regex."""
     score = 12 + len(prompt) * 0.55 + (30 if _HARD.search(prompt) else 0)
     return int(min(99, max(1, round(score))))
 
@@ -60,7 +60,7 @@ def route(prompt: str, force_tier: str | None = None, demo: bool = True,
         latency = models.demo_latency_ms(chosen)
         judge = models.demo_judge(chosen)
     else:
-        live = models.live_query(chosen, prompt)
+        live = models.live_query(chosen, prompt, tags={"routing": "classify-route"})
         cost, latency = live["cost_usd"], live["latency_ms"]
         in_tok, out_tok = live["input_tokens"], live["output_tokens"]
         judge = models.demo_judge(chosen)  # replaced by judge.py in live judging

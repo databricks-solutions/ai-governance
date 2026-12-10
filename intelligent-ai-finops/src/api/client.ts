@@ -133,14 +133,18 @@ export interface CodingHarness {
 }
 export interface CodingDeveloper { user: string; harness: string; requests: number; costUsd: number }
 export interface CodingAgents {
-  source: string; windowDays?: number; reason?: string;
+  source: string; windowDays?: number; reason?: string; costSource?: string; attribution?: string;
+  externalCost?: string;
+  billedSpend?: { hostedUsd: number; externalUsd: number; attributedHostedUsd: number; attributedExternalUsd: number;
+    unattributedHostedUsd: number; unattributedExternalUsd: number; method: string } | null;
   totals?: { requests: number; costUsd: number; codingRequests: number; codingCostUsd: number; codingDevelopers: number; codingSharePct: number };
   byHarness?: CodingHarness[];
   byDeveloper?: CodingDeveloper[];
+  byDeveloperTruncated?: { shown: number; total: number; hiddenUsd: number } | null;
 }
 
-// Per-harness + per-developer coding-agent spend, classified from the gateway's
-// user_agent. Never throws for the caller - returns {source:'unavailable'} on failure.
+// Per-agent + per-developer coding-agent spend, attributed by the gateway's
+// session_metadata.coding_agent. Never throws for the caller - returns {source:'unavailable'} on failure.
 export async function getCodingAgents(days = 30): Promise<CodingAgents> {
   try {
     const res = await fetch(`/api/coding-agents?days=${days}`);

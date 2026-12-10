@@ -12,7 +12,7 @@ so this module keeps a tiny thread-safe idle pool + a cached OAuth token.
 Auth is the App service principal via **Autoscaling** Lakebase OAuth: a credential
 minted for the branch endpoint (`LAKEBASE_ENDPOINT`), passed as the Postgres password.
 The SP authenticates as its own federated Postgres role (created once with
-`databricks postgres create-role ... identity_type=SERVICE_PRINCIPAL`; see V2_SETUP.md).
+`databricks postgres create-role ... identity_type=SERVICE_PRINCIPAL`; see docs/setup.md).
 If Lakebase is unreachable every call degrades to None and the caller falls back to
 its in-process cache - the app never hard-fails.
 """

@@ -11,6 +11,7 @@ predictable in front of a customer.
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -18,10 +19,29 @@ import time
 from . import compare, compress, judge, models, routing, smartrouting
 from . import guardrails as _guard
 
-# In-process per-user sliding-window rate limiter (app-enforced, Idea 2). One process
-# per app replica - fine for the demo; a shared store (Lakebase) would make it global.
-# Users idle for a full window are swept out (at most once a minute) so the map stays
-# bounded by recently-active users instead of growing for the life of the replica.
+# SOURCE OF TRUTH for rate limits and fallbacks is the Unity Gateway MODEL SERVICE:
+# `config.rate_limits` (a 429 from the gateway) and `config.routing.fallback.destinations`
+# (the gateway retries the next destination itself, visible in
+# system.ai_gateway.usage.routing_information.attempts). The app-side versions below are
+# DEMOTED to explicitly-labelled fallbacks:
+#   - demo mode: they simulate the behaviour offline so the story still shows on stage;
+#   - live mode: OFF unless FINOPS_APP_RATE_LIMIT=true / FINOPS_APP_FALLBACK=true (for a
+#     workspace that can't configure the model service yet).
+
+
+def app_rate_limit_enabled(demo: bool) -> bool:
+    """App-side pre-check rate limiter: demo simulation, or explicit live opt-in."""
+    return demo or os.environ.get("FINOPS_APP_RATE_LIMIT", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def app_fallback_enabled(demo: bool) -> bool:
+    """App-side fallback chain: demo simulation, or explicit live opt-in."""
+    return demo or os.environ.get("FINOPS_APP_FALLBACK", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# APP-SIDE FALLBACK rate limiter: in-process per-user sliding window, one per replica.
+# Non-authoritative (see above). Users idle for a full window are swept out (at most
+# once a minute) so the map stays bounded by recently-active users.
 _RL: dict[str, list[float]] = {}
 _RL_LOCK = threading.Lock()
 _RL_LAST_SWEEP = 0.0
@@ -47,12 +67,10 @@ def _rate_check(user: str, per_min: int) -> tuple[bool, int]:
 
 # Governance features shown as ticks in the box. `feature` maps to the config
 # panel; `label` is display text; `category` colours the tick.
-# V2: only governance features that are READABLE + WRITABLE via the legacy per-endpoint
-# Unity Gateway config (the serving-endpoint `ai_gateway` block). Budgets and complexity
-# routing were dropped - they're app-side logic, not gateway config.
-# NOTE: "Usage tracking" was removed as a governance feature - it's always on for
-# system pay-per-token endpoints and has nothing to configure. Its real live state
-# is still shown (read-only) in the "Live Unity Gateway config" readout.
+# Rate limits / fallbacks / inference tables are Unity Gateway model-service config;
+# access control is the UC EXECUTE grant on the service; guardrails are service policies
+# (Beta) on Unity Gateway, with the app's own PII/keyword scan as an app-side layer.
+# Usage tracking is automatic for model services, so it is not a tick.
 FEATURES = [
     {"id": "rate-limits", "label": "Rate limits", "feature": "rate-limits"},
     {"id": "guardrails", "label": "AI guardrails", "feature": "guardrails"},
@@ -60,6 +78,16 @@ FEATURES = [
     {"id": "inference-tables", "label": "Inference tables", "feature": "inference-tables"},
     {"id": "fallbacks", "label": "Fallbacks", "feature": "fallbacks"},
 ]
+
+# Who enforces each tick - shown in the trace so Unity Gateway-enforced controls are
+# never confused with app-enforced ones.
+ENFORCED_BY = {
+    "rate-limits": "Unity Gateway model-service rate limits (app pre-check only as a labelled fallback)",
+    "guardrails": "app-side PII/keyword scan (Unity Gateway service policies are Beta)",
+    "access-control": "Unity Catalog EXECUTE grant on the model service + app tier filter",
+    "inference-tables": "Unity Gateway model-service inference table",
+    "fallbacks": "Unity Gateway model-service fallback destinations",
+}
 
 _RANK = {"small-oss": 0, "large-oss": 1, "frontier": 2}
 _VALID_TIERS = set(_RANK)
@@ -244,7 +272,8 @@ def classify_complexity(prompt: str, model_id: str) -> int:
         f"Question:\n{prompt}"
     )
     try:
-        r = models.live_query(models.by_id(model_id), rubric, max_tokens=8, temperature=0.0)
+        r = models.live_query(models.by_id(model_id), rubric, max_tokens=8, temperature=0.0,
+                              tags={"routing": "classifier"})
         m = re.search(r"\d{1,3}", r.get("answer") or "")
         if m:
             return max(0, min(100, int(m.group())))
@@ -279,20 +308,30 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
             pass
     if not sel:
         return {"error": "Pick at least one model for the gateway."}
+    # Only route to model services this workspace actually exposes (no-op in demo mode;
+    # a failed discovery keeps the picks, a successful one that matches none is an error).
+    try:
+        sel, candidate_source = models.availability(sel)
+    except models.NoAvailableModelService as e:
+        return {"error": str(e), "code": "no_available_model_service"}
 
     # ---- App-layer governance (Idea 2): the gateway app enforces these ITSELF, on
     # every request, before any model call - real for any endpoint, no endpoint config.
     mask_note: str | None = None
-    # 1) Rate limit (per user, per minute) - in-process sliding window.
-    if rate_limit and rate_limit.get("enabled") and "rate-limits" in features:
+    # 1) Rate limit (per user, per minute). Authoritative limit = the model service's
+    # config.rate_limits (Unity Gateway returns 429). The in-process window here is the
+    # labelled app-side fallback: demo simulation, or live only with FINOPS_APP_RATE_LIMIT.
+    if (rate_limit and rate_limit.get("enabled") and "rate-limits" in features
+            and app_rate_limit_enabled(demo)):
         per_min = max(1, int(rate_limit.get("perMin") or 60))
         who = user or "you"
         allowed, count = _rate_check(who, per_min)
         if not allowed:
             return {"blocked": True,
-                    "reason": (f"Rate limit reached: {per_min} requests/minute for '{who}'. The gateway "
-                               f"refused this request before any model was called (app-enforced)."),
-                    "trace": [{"kind": "feature", "text": "Rate limits applied at the gateway (app-enforced)"},
+                    "reason": (f"Rate limit reached: {per_min} requests/minute for '{who}'. Refused before "
+                               f"any model was called by the app-side pre-check (fallback; in production "
+                               f"the model service's Unity Gateway rate limit is authoritative)."),
+                    "trace": [{"kind": "feature", "text": "Rate limits: app-side pre-check (fallback - Unity Gateway model-service limits are the source of truth)"},
                               {"kind": "route", "text": f"{count} requests in the last minute ≥ limit {per_min} → refused"}]}
     # 2) Guardrails (PII + keyword) - block the request, or mask the matches and proceed.
     if guardrails and guardrails.get("enabled") and "guardrails" in features:
@@ -376,7 +415,7 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
     # A 'block' action refuses the request entirely - no model is called.
     if budget_applied and action == "block":
         feat_labels = {f["id"]: f["label"] for f in FEATURES}
-        trace = [{"kind": "feature", "text": f"{feat_labels[fid]} applied at the gateway"}
+        trace = [{"kind": "feature", "text": f"{feat_labels[fid]}: {ENFORCED_BY.get(fid, 'applied')}"}
                  for fid in features if fid in feat_labels]
         band_txt = f" ({band_label} band)" if band_label and not matched_kw else ""
         trace.append({"kind": "route", "text": f"Classified complexity {cx}{band_txt} → needs {_TIER_LABEL[base_req]}"})
@@ -459,12 +498,13 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
     tool_comp["source"] = tool_source
     send_prompt = prompt_comp["compressed"] or (prompt or "")
 
-    # App-level fallback (real, no custom endpoint): if the Fallbacks tick is on, the
-    # gateway retries the next model in the admin's order when the routed model's call
-    # fails/times out. The app IS the gateway, so it enforces this itself - system
-    # pay-per-token endpoints can't carry native fallback_config, this can. `sel`-scoped.
+    # Fallbacks: the authoritative failover is the model service's
+    # config.routing.fallback.destinations (Unity Gateway retries itself). The ordered chain
+    # below is the labelled APP-SIDE FALLBACK: demo simulation, or live only with
+    # FINOPS_APP_FALLBACK=true. `sel`-scoped.
     sel_by_id = {m.id: m for m in sel}
-    fb_on = "fallbacks" in features and bool(fallback and fallback.get("enabled", True))
+    fb_requested = "fallbacks" in features and bool(fallback and fallback.get("enabled", True))
+    fb_on = fb_requested and app_fallback_enabled(demo)
     fb_ids = [i for i in (fallback or {}).get("order", []) if i in sel_by_id] if fb_on else []
     if fb_on and not fb_ids:  # default order: the selected models as given
         fb_ids = [m.id for m in sel]
@@ -491,7 +531,9 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
             try:
                 live = models.live_query(cand, send_prompt,
                                          max_tokens=compare._ANSWER_MAX_TOKENS, system=compare._ANSWER_SYSTEM,
-                                         temperature=0.0)
+                                         temperature=0.0,
+                                         tags={"routing": "app-fallback" if idx else "gateway-run",
+                                               "required_tier": base_req, "complexity": cx})
                 answer = live["answer"] or "(no answer returned)"
                 in_tok, out_tok, latency = live["input_tokens"], live["output_tokens"], live["latency_ms"]
                 judge_score, judge_reason = judge.score_and_reason(prompt or "", answer)
@@ -521,7 +563,7 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
     trace: list[dict] = []
     for fid in features:
         if fid in feat_labels:
-            trace.append({"kind": "feature", "text": f"{feat_labels[fid]} applied at the gateway"})
+            trace.append({"kind": "feature", "text": f"{feat_labels[fid]}: {ENFORCED_BY.get(fid, 'applied')}"})
     if mask_note:
         trace.append({"kind": "feature", "text": mask_note})
     if access_note:
@@ -537,10 +579,12 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
         trace.append({"kind": "route", "text": f"Budget {consumed_pct:.0f}% consumed - below your cap thresholds, no downgrade (all tiers available)"})
     trace.append({"kind": "route", "text": f"Routed to {chosen.short} ({_TIER_LABEL[chosen.tier]})"})
     if fb_armed:
-        trace.append({"kind": "feature", "text": f"Fallback armed: {' → '.join(fb_armed)} (retries on error/timeout)"})
+        trace.append({"kind": "feature", "text": f"App-side fallback armed (non-authoritative): {' → '.join(fb_armed)}"})
+    elif fb_requested:
+        trace.append({"kind": "feature", "text": "Fallbacks delegated to Unity Gateway (model-service fallback destinations)"})
     if fb_fired:
-        trace.append({"kind": "route", "text": f"Fallback fired: {fb_from} failed → served by {served.short}"})
-    trace.append({"kind": "serve", "text": f"Served by {served.short} via Model Serving · {latency} ms"})
+        trace.append({"kind": "route", "text": f"App-side fallback fired: {fb_from} failed → served by {served.short}"})
+    trace.append({"kind": "serve", "text": f"Served by {served.short} via Unity Gateway model service {served.id} · {latency} ms"})
 
     # The auditable Smart Routing decision (task-type family, language family,
     # complexity label, plain-English rationale) - describes the ROUTED target.
@@ -553,11 +597,12 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
         "routedTo": {"id": chosen.id, "short": chosen.short, "tier": chosen.tier},
         "decision": decision,
         "fallback": {
-            "enabled": fb_on,
-            "armed": fb_armed,          # ordered shorts the chain would try
-            "fired": fb_fired,          # a fallback actually served this request
+            "enabled": fb_requested,
+            "enforcedBy": "app (fallback)" if fb_on else "unity-gateway",
+            "armed": fb_armed,          # ordered shorts the app-side chain would try
+            "fired": fb_fired,          # an app-side fallback actually served this request
             "from": fb_from,            # the routed model that failed (when fired)
-        } if fb_on else None,
+        } if fb_requested else None,
         "costUsd": cost,
         "latencyMs": latency,
         "judgeScore": judge_score,
@@ -582,6 +627,7 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
         "cheaperThanBaselineX": round(base_cost / (cost + routing_overhead), 1) if (cost + routing_overhead) > 0 else None,
         "compression": {"prompt": prompt_comp, "tools": tool_comp},
         "appliedFeatures": [f for f in features if f in feat_labels],
+        "candidateSource": candidate_source,
         "budget": {
             "applied": budget_applied,
             "consumedPct": consumed_pct,

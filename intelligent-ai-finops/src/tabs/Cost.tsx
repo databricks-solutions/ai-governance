@@ -40,12 +40,17 @@ const latOf = (r: RunRecord) => r.latencyMs ?? TIER_LAT[r.tier];
 
 // ---- V2: real cost/usage from Unity Catalog system tables --------------------
 interface CostOverview {
-  source: string; windowDays: number;
+  source: string; costSource?: string; windowDays: number;
   totals: { spendUsd: number; requests: number };
   byModel: { model: string; tier: Tier; cost: number; count: number; avgLatencyMs: number; p50LatencyMs?: number; p95LatencyMs?: number }[];
+  byModelTruncated?: { shown: number; total: number; hiddenUsd: number; billedSpendGroups: number | null } | null;
   byTier: { tier: Tier; cost: number; count: number }[];
   byUser: { user: string; group: string; cost: number; count: number }[];
   byGroup: { group: string; cost: number; count: number }[];
+  // Request-tag chargeback (datasource.chargeback_by_request_tag_sql). Hosted $ is a
+  // token-share approximation per service/day; external $ uses its own request tags.
+  chargeback?: { tagKey: string; method?: string; error?: string | null;
+    rows: { tag: string; usd: number; hostedUsdAllocated: number; externalUsd: number; requests: number }[] };
   daily: { date: string; requests: number; users: number }[];
   recent: { ts: string; user: string; model: string; tier: Tier; costUsd: number; latencyMs: number }[];
   frontierShare: { frontier: number; smaller: number; smallerPct: number };
@@ -59,7 +64,7 @@ interface CfTier {
   tierBelowCost: number | null; tierBelowModel: string | null;
 }
 interface Counterfactual {
-  dbuToUsd: number; windowDays: number; actualTotalUsd: number;
+  dbuToUsd: number; dbuToUsdSource?: string; windowDays: number; actualTotalUsd: number;
   tiers: CfTier[]; defaults: Record<string, number>;
 }
 
@@ -101,9 +106,23 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
   const dr = data.frontierDownroute, fs = data.frontierShare;
   const potentialSaved = Math.max(0, dr.frontierSpendUsd - dr.ifLargeUsd);
   const maxModelCost = Math.max(...data.byModel.map((m) => m.cost), 1e-9);
-  const maxGroupCost = Math.max(...data.byGroup.map((g) => g.cost), 1e-9);
+  // Models outside the rows shown here (the API caps byModel; totals are never capped).
+  const MODEL_ROWS = 8;
+  const shownModels = data.byModel.slice(0, MODEL_ROWS);
+  const modelTotal = data.byModelTruncated?.total ?? data.byModel.length;
+  const hiddenModels = Math.max(0, modelTotal - shownModels.length);
+  const hiddenModelUsd = Math.max(0, data.totals.spendUsd - shownModels.reduce((a, m) => a + m.cost, 0));
   const maxUserCost = Math.max(...data.byUser.map((u) => u.cost), 1e-9);
-  const totalGroupCost = data.byGroup.reduce((s, g) => s + g.cost, 0) || 1e-9;
+  // Chargeback: request-tag attribution is primary. The email-domain grouping is only a
+  // labelled fallback for workspaces whose traffic carries no request tags yet.
+  const cb = data.chargeback;
+  const tagged = (cb?.rows ?? []).filter((r) => r.tag && r.tag !== '(untagged)' && r.usd > 0);
+  const useTags = tagged.length > 0;
+  const cbRows: { key: string; cost: number; count: number }[] = useTags
+    ? (cb?.rows ?? []).map((r) => ({ key: r.tag, cost: r.usd, count: r.requests }))
+    : data.byGroup.map((g) => ({ key: g.group, cost: g.cost, count: g.count }));
+  const maxGroupCost = Math.max(...cbRows.map((g) => g.cost), 1e-9);
+  const totalGroupCost = cbRows.reduce((s, g) => s + g.cost, 0) || 1e-9;
 
   // Spend-anomaly detection: flag the latest day if its request volume is a
   // statistical outlier vs the trailing mean (z-score >= 2 and >25% above).
@@ -139,7 +158,7 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
             {anomaly && <AnomalyTip anomaly={anomaly} />}
           </div>
           <h2 className="max-w-[26ch] font-display text-[clamp(24px,3.2vw,40px)] font-bold leading-[1.05] tracking-[-.03em]">Real spend from Unity Catalog - and where routing would cut it.</h2>
-          <p className="mt-3 max-w-[70ch] font-body text-[15px] leading-[1.55] text-white/65">Pulled live from <span className="num text-white/85">system.ai_gateway.usage</span> via this app's service principal. Every number below is measured, not synthesised. Cost = real tokens × the published DBU rate card.</p>
+          <p className="mt-3 max-w-[70ch] font-body text-[15px] leading-[1.55] text-white/65">Pulled live from <span className="num text-white/85">system.ai_gateway.usage</span> via this app's service principal. Every number below is measured, not synthesised. Cost = list-price $ from <span className="num text-white/85">system.billing.usage</span> × <span className="num text-white/85">list_prices</span> (hosted models) plus <span className="num text-white/85">system.ai_gateway.external_model_spend</span> (external models); if billing isn't readable, a labelled rate-card estimate.</p>
         </div>
       </section>
 
@@ -170,7 +189,7 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
           <div className="rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/10">
             <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Spend by model</div>
             <div className="flex flex-col gap-2.5">
-              {data.byModel.slice(0, 8).map((m) => (
+              {shownModels.map((m) => (
                 <div key={m.model}>
                   <div className="mb-1 flex items-center justify-between text-[12px]">
                     <span className="num flex items-center gap-1.5 font-medium text-white/85"><span className="h-2 w-2 rounded-full" style={{ background: TIER_META[m.tier].hex }} />{m.model}</span>
@@ -186,6 +205,9 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
                 </div>
               ))}
             </div>
+            {hiddenModels > 0 && (
+              <p className="num mt-2.5 text-[10.5px] text-white/45">+ {num0(hiddenModels)} more model{hiddenModels === 1 ? '' : 's'} · {usd(hiddenModelUsd)} not shown (included in totals)</p>
+            )}
           </div>
           <div className="rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/10">
             <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Requests by tier</div>
@@ -210,14 +232,18 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
         </div>
         {/* Chargeback / showback - who the spend is attributed to */}
         <div className="mt-4 rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/10">
-          <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Chargeback · spend by team &amp; user</div>
+          <div className="mb-3 font-body text-[11px] font-semibold uppercase tracking-[.16em] text-white/45">Chargeback · spend by request tag &amp; user</div>
           <div className="grid grid-cols-2 gap-5 max-[760px]:grid-cols-1">
             <div>
-              <div className={`${LBL} mb-2`}>Teams (showback)</div>
+              <div className={`${LBL} mb-2`}>
+                {useTags
+                  ? <>By request tag <span className="num normal-case text-white/70">{cb?.tagKey}</span></>
+                  : <>By email domain <span className="normal-case text-[#E3B876]">(fallback: no request tags found)</span></>}
+              </div>
               <div className="flex flex-col gap-2.5">
-                {data.byGroup.slice(0, 6).map((g) => (
-                  <div key={g.group}>
-                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{g.group}</span><span className="num text-white/70">{usd(g.cost)} · {Math.round((g.cost / totalGroupCost) * 100)}% · {num0(g.count)}×</span></div>
+                {cbRows.slice(0, 6).map((g) => (
+                  <div key={g.key}>
+                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{g.key}</span><span className="num text-white/70">{usd(g.cost)} · {Math.round((g.cost / totalGroupCost) * 100)}% · {num0(g.count)}×</span></div>
                     <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-[#7FB6F2]" style={{ width: `${(g.cost / maxGroupCost) * 100}%` }} /></div>
                   </div>
                 ))}
@@ -235,6 +261,11 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
               </div>
             </div>
           </div>
+          <p className="num mt-3 text-[10.5px] leading-[1.5] text-white/40">
+            {useTags
+              ? <>Attributed by the <span className="text-white/55">{cb?.tagKey}</span> request tag. Hosted-model chargeback is a <b className="text-white/55">token-share approximation</b>: billing rows carry no request tags, so each model service's daily billed $ is split by each tag's share of its tokens. External-model spend uses its own request tags.</>
+              : <>No request-tagged spend in this window{cb?.error ? ' (request-tag chargeback unavailable)' : ''}, so teams fall back to the requester's email domain. Send the <span className="text-white/55">Databricks-Ai-Gateway-Request-Tags</span> header to attribute spend by project or team.</>}
+          </p>
         </div>
       </section>
 
@@ -313,7 +344,7 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
             </table>
           </div>
         )}
-        <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">Live from <span className="text-white/55">system.ai_gateway.usage</span> via the app's service principal. Cost = real tokens × the published DBU rate card.</p>
+        <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">Usage live from <span className="text-white/55">system.ai_gateway.usage</span> via the app's service principal. Cost source: <span className="text-white/55">{data.costSource ?? 'system.billing'}</span>.</p>
       </section>
     </div>
   );
@@ -454,7 +485,8 @@ function DemoCost({ loadingReal = false }: { loadingReal?: boolean }) {
   // Fabricated daily observability trends over the selected window. Deterministic
   // (seeded sine + weekday seasonality + gentle growth) so the charts are stable
   // across renders and react to the traffic sliders. In production these come
-  // from system.serving.endpoint_usage / system.ai_gateway aggregated by day.
+  // from system.ai_gateway.usage (requests) and system.billing.usage x list_prices
+  // (hosted $) + system.ai_gateway.external_model_spend (external $), by day.
   const daily = useMemo(() => {
     const n = rangeDays;
     const reqBase = Math.max(60, monthlyVol / 30);
@@ -651,7 +683,7 @@ function DemoCost({ loadingReal = false }: { loadingReal?: boolean }) {
           <span className="rounded-pill bg-white/10 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[.06em] text-white/55">Unity Gateway</span>
         </div>
         <p className="mb-4 max-w-[72ch] text-[12.5px] leading-[1.5] text-white/55">
-          Every request through the gateway is observable - traces, usage, latency and guardrail activity - with nothing to wire up. In production these read from <span className="num text-white/75">system.serving.endpoint_usage</span> and <span className="num text-white/75">system.ai_gateway</span>.
+          Every request through the gateway is observable - traces, usage, latency and guardrail activity - with nothing to wire up. In production these read from <span className="num text-white/75">system.ai_gateway.usage</span> (tracked automatically for every model service) and the model service's inference table.
         </p>
         {empty || !obs ? (
           <EmptyMini text="Observability signals - traces, latency percentiles, guardrail activity - appear here after your first request." />
@@ -660,7 +692,7 @@ function DemoCost({ loadingReal = false }: { loadingReal?: boolean }) {
             {/* Signals panel */}
             <div className="grid grid-cols-3 gap-2.5 max-[520px]:grid-cols-2">
               <Signal label="Traces logged" value={obs.traces.toLocaleString()} sub="MLflow" />
-              <Signal label="Inference tables" value="On" sub="system.serving" accent="#93D3AB" />
+              <Signal label="Inference tables" value="On" sub="model service" accent="#93D3AB" />
               <Signal label="Requests / min" value={formatRate1(obs.reqPerMin)} />
               <Signal label="Latency p50" value={formatLatency(obs.p50)} />
               <Signal label="Latency p95" value={formatLatency(obs.p95)} accent="#E3B876" />
@@ -698,7 +730,7 @@ function DemoCost({ loadingReal = false }: { loadingReal?: boolean }) {
           </div>
         </div>
         <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">
-          Traces, latency and endpoint usage are captured live by the gateway. Guardrail, rate-limit, coding-agent and MCP-server counts and the daily trends are illustrative for this demo; in production they come from <span className="text-white/55">system.ai_gateway</span> and <span className="text-white/55">system.serving.endpoint_usage</span>.
+          Traces, latency and endpoint usage are captured live by the gateway. Guardrail, rate-limit, coding-agent and MCP-server counts and the daily trends are illustrative for this demo; in production they come from <span className="text-white/55">system.ai_gateway.usage</span> (request tags, session metadata, routing attempts).
         </p>
       </section>
 
@@ -783,7 +815,7 @@ function DemoCost({ loadingReal = false }: { loadingReal?: boolean }) {
           </div>
         )}
         <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">
-          In production this is backed by the Unity Gateway usage tables (<span className="text-white/55">system.serving.endpoint_usage</span>) and <span className="text-white/55">system.billing.usage</span> - the same request, latency and cost data, queryable from Unity Catalog. The projection and routing-savings layers are what this view adds.
+          In production this is backed by the Unity Gateway usage table (<span className="text-white/55">system.ai_gateway.usage</span>) for requests and latency, and by <span className="text-white/55">system.billing.usage</span> × <span className="text-white/55">system.billing.list_prices</span> (hosted models) plus <span className="text-white/55">system.ai_gateway.external_model_spend</span> (external models) for cost - all queryable from Unity Catalog. The projection and routing-savings layers are what this view adds.
         </p>
         </>)}
       </section>
@@ -795,8 +827,8 @@ function DemoCost({ loadingReal = false }: { loadingReal?: boolean }) {
 // The FinOps proof, computed on their own bill. For each tier we reprice the
 // tier's real tokens at the cheapest model IN that tier (a provable floor) and
 // at the cheapest model in the tier BELOW (the routed-down projection); a
-// downgrade slider blends the two. Every dollar here traces to real tokens x the
-// published rate card, so it's the customer's own spend, not a synthetic session.
+// downgrade slider blends the two. Actual spend is billed list price; the
+// repricing uses real tokens x the rate card at the effective billed $/DBU.
 function Counterfactual({ cf }: { cf: Counterfactual }) {
   // Downgrade fraction per tier (share of that tier's traffic a lower tier clears).
   const [frac, setFrac] = useState<Record<string, number>>(() => ({
@@ -887,7 +919,7 @@ function Counterfactual({ cf }: { cf: Counterfactual }) {
         </div>
 
         <p className="num mt-3 text-[10.5px] leading-[1.5] text-white/40">
-          Computed on real tokens from <span className="text-white/55">system.ai_gateway.usage</span> × the published DBU rate card. The tier-down share is an assumption you control (the router classifies per prompt in production); the cheapest-in-tier floor needs no assumption.
+          Actual spend is billed list price; repricing uses real tokens from <span className="text-white/55">system.ai_gateway.usage</span> × the published DBU rate card at the effective billed $/DBU ({cf.dbuToUsdSource ?? 'estimate'}). The tier-down share is an assumption you control (the router classifies per prompt in production); the cheapest-in-tier floor needs no assumption.
         </p>
       </div>
     </section>
@@ -895,8 +927,8 @@ function Counterfactual({ cf }: { cf: Counterfactual }) {
 }
 
 // ---- Coding-agent cost tracker -------------------------------------------
-// Per-harness (Claude Code / Codex / Cursor / SDKs) + per-developer spend,
-// classified from the gateway's real user_agent and priced with the rate card.
+// Per-agent (Claude Code / Codex / Cursor) + per-developer spend, attributed by
+// system.ai_gateway.usage.session_metadata.coding_agent, priced from system.billing.
 // The #1 Unity Gateway adoption motion: governing coding-agent cost.
 const HARNESS_HEX: Record<string, string> = {
   'Claude Code': '#D97757', Codex: '#67C7E8', Cursor: '#B487D0', Windsurf: '#4FD79E',
@@ -927,10 +959,10 @@ function CodingAgents({ days }: { days: number }) {
       <div className="relative">
         <div className="mb-1 flex flex-wrap items-center gap-2">
           <div className={SECTION}>Coding-agent spend</div>
-          <span className="rounded-pill bg-[#4FD79E]/15 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#4FD79E] ring-1 ring-[#4FD79E]/30">● Live · by user_agent · {days}d</span>
+          <span className="rounded-pill bg-[#4FD79E]/15 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[.06em] text-[#4FD79E] ring-1 ring-[#4FD79E]/30">● Live · by session_metadata · {days}d</span>
         </div>
         <p className="mb-4 max-w-[74ch] font-body text-[13px] leading-[1.55] text-white/60">
-          Every request through the gateway carries a <span className="num text-white/80">user_agent</span>, so spend is attributable to the coding harness that made it - Claude Code, Codex, Cursor - and to each developer. The top governance question for AI coding tools: <span className="text-white/80">who is spending what, on which harness</span>.
+          Unity Gateway records the coding agent on every request (<span className="num text-white/80">session_metadata.coding_agent</span>), so spend is attributable to the agent that made it - Claude Code, Codex, Cursor - and to each developer. The top governance question for AI coding tools: <span className="text-white/80">who is spending what, on which harness</span>.
         </p>
 
         {loading ? (
@@ -984,12 +1016,19 @@ function CodingAgents({ days }: { days: number }) {
                         <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${(d.costUsd / maxD) * 100}%`, background: HARNESS_HEX[d.harness] ?? '#E3B876' }} /></div>
                       </div>
                     ))}
+                    {data?.byDeveloperTruncated && (
+                      <p className="num text-[10.5px] text-white/45">+ {num0(data.byDeveloperTruncated.total - data.byDeveloperTruncated.shown)} more developers · {usd(data.byDeveloperTruncated.hiddenUsd)} not shown (included in totals)</p>
+                    )}
                   </div>
                 )}
               </div>
             </div>
             <p className="num mt-3 text-[10.5px] leading-[1.5] text-white/40">
-              Harness classified from <span className="text-white/55">system.ai_gateway.usage.user_agent</span> (e.g. <span className="text-white/55">claude-cli</span> → Claude Code, <span className="text-white/55">ucode … codex/</span> → Codex). Cost = real tokens × the published DBU rate card. Per-developer rows cover labeled coding-agent traffic.
+              Agent from <span className="text-white/55">system.ai_gateway.usage.session_metadata.coding_agent</span> (recorded by Unity Gateway, no user_agent parsing). Cost: {data?.costSource ?? 'system.billing, allocated by token share'} - a token-share approximation, since billing rows carry no session metadata. Per-developer rows cover coding-agent traffic.
+              {data?.billedSpend && (data.billedSpend.unattributedHostedUsd + data.billedSpend.unattributedExternalUsd) > 0 && (
+                <> Unattributed (no matching usage rows): <span className="text-[#E3B876]">{usd(data.billedSpend.unattributedHostedUsd)} hosted · {usd(data.billedSpend.unattributedExternalUsd)} external</span>.</>
+              )}
+              {data?.externalCost === 'unsupported in estimate mode' && <> External-model cost is not included in estimate mode.</>}
             </p>
           </>
         )}

@@ -43,7 +43,7 @@ export type StageId =
 export type StageCategory = 'guard' | 'route' | 'serve' | 'observe';
 
 export interface ModelDef {
-  id: string; // serving endpoint name, e.g. databricks-claude-opus-4-1
+  id: string; // Unity Gateway model-service name, e.g. system.ai.claude-opus-4-1
   short: string; // display short name
   tier: Tier;
   price_in_per_1m: number;

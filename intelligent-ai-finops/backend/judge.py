@@ -45,7 +45,8 @@ def score_and_reason(prompt: str, answer: str, model_id: str | None = None) -> t
     # thinking. `_reasoning_suppression` (in models.live_query) now keeps kimi/GLM/
     # DeepSeek terse, and 1200 tokens leaves headroom so the JSON closes on a long
     # answer instead of truncating mid-"reason". temperature=0.0 keeps it deterministic.
-    result = models.live_query(judge, _RUBRIC.format(prompt=prompt, answer=answer), max_tokens=1200, temperature=0.0)
+    result = models.live_query(judge, _RUBRIC.format(prompt=prompt, answer=answer), max_tokens=1200, temperature=0.0,
+                                tags={"routing": "judge"})
     text = result["answer"] or ""
     value, reason = _extract_score_reason(text)
     if value is None:

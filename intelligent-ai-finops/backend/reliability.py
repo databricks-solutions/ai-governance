@@ -5,8 +5,9 @@ each attempt's action (INITIAL_ATTEMPT / FALLBACK), destination, status_code,
 error_code and latency. That's the gateway's real per-request routing chain, so we
 can surface actual reliability: how often a request needed a fallback, the initial
 error rate, the status breakdown (429 rate limits / 4xx / 5xx), and which
-destinations fail most. Complements the app's own app-level fallback feature with
-the gateway's native fallback telemetry.
+destinations fail most. This is the source of truth for fallbacks: failover is
+configured on the model service (config.routing.fallback.destinations) and executed by
+Unity Gateway; the app's own fallback chain is only a labelled demo/opt-in fallback.
 
 In-process cached (5 min); degrades to {"source":"unavailable"} so the tab never
 hard-fails.
