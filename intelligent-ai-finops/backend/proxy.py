@@ -25,8 +25,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from . import compare, compress, gateway, models, routing
-from . import guardrails as _guard
+from . import compare, compress, controls, gateway, models, routing
 from . import semcache as _sem
 from . import unitygateway as ug
 from .appconfig import load_config
@@ -81,10 +80,12 @@ def _saved_policy() -> dict:
 
 
 def effective_policy(options: dict | None) -> dict:
-    """Merge the saved server-side policy with any per-request `finops` override
-    (the override wins). Candidates default to the full curated registry."""
+    """Apply request restrictions without replacing saved mandatory controls."""
     base = _saved_policy()
-    o = options or {}
+    try:
+        o = controls.policy(base, options)
+    except ValueError as exc:
+        raise ProxyError(403, str(exc), "mandatory_policy") from exc
 
     def pick(key, default=None):
         if o.get(key) is not None:
@@ -110,6 +111,7 @@ def effective_policy(options: dict | None) -> dict:
         # Output-shaping optimization: {enabled, targetWords}. Caps + de-fluffs the answer
         # to cut OUTPUT tokens. Off by default (opt-in); the A/B endpoint proves the net.
         "optimize": pick("optimize"),
+        "compression": pick("compression", {"enabled": False}),
     }
 
 
@@ -160,7 +162,7 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
             if m not in candidates:
                 candidates.append(m)
         if not candidates:
-            candidates = models.registry()
+            raise ProxyError(403, "No registered candidates in policy", "mandatory_policy")
     # Intersect with the model services this workspace actually exposes. A failed
     # discovery keeps the configured list (labelled); a successful discovery that matches
     # nothing is a clear error rather than a call to an unavailable service.
@@ -170,6 +172,14 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         raise ProxyError(503, str(e), "no_available_model_service",
                          {"requestedModel": requested_model or "finops-auto",
                           "candidateSource": models.AVAIL_DISCOVERED})
+
+    if not is_auto and pol.get("models") and candidates[0].id not in pol["models"]:
+        raise ProxyError(403, "Model outside saved candidate policy", "mandatory_policy")
+
+    messages, findings = controls.scan_messages(messages, pol.get("guardrails") or {})
+    if findings and (pol.get("guardrails") or {}).get("mode", "block") == "block":
+        raise ProxyError(400, "App-layer input guardrail blocked text", "guardrail_block",
+                         controls.guardrail_receipt(findings, "block"))
 
     # ---- Prompt text (last user turn, plus everything for classification) ----
     user_turns = [m for m in messages if m.get("role") == "user"]
@@ -194,20 +204,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     # 2) Guardrails (PII + keyword): block, or mask the matches and proceed.
     guard_note = None
     gr = pol.get("guardrails") or {}
-    if gr.get("enabled"):
-        pii = gr.get("pii", True)
-        kws = gr.get("keywords") or []
-        findings = _guard.scan(prompt, pii=pii, keywords=kws)
-        if findings:
-            cats = ", ".join(sorted({f["category"] for f in findings}))
-            if gr.get("mode", "block") == "block":
-                raise ProxyError(400, f"Blocked by AI guardrails: detected {cats}. Refused by the "
-                                      f"gateway before any model was called.", "guardrail_block",
-                                 {"guardrail": {"action": "block", "categories": cats,
-                                                "count": len(findings)}})
-            masked, _ = _guard.mask(prompt, pii=pii, keywords=kws)
-            prompt = masked
-            guard_note = {"action": "mask", "categories": cats, "count": len(findings)}
+    if findings:
+        guard_note = {"action": "mask", "count": len(findings), "layer": "app"}
 
     # ---- Semantic cache: serve a stored answer for an equivalent prompt --------
     # Embed the (post-guardrail) prompt once; if a semantically-equivalent prompt is
@@ -217,24 +215,32 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     sc_cfg = pol.get("semanticCache") or {}
     # Demo mode must stay fully offline, so never embed / touch Lakebase there
     # (embed() is a real endpoint call and the durable tier is real DB round-trips).
-    sc_on = bool(sc_cfg.get("enabled")) and not demo
+    # Multi-turn and non-default generation skip semantic reuse.
+    sc_on = (bool(sc_cfg.get("enabled")) and not demo and len(messages) == 1
+             and isinstance(messages[0].get("content"), str) and temperature in (None, 0.0)
+             and max_tokens is None and not (pol.get("budget") or {}).get("enabled"))
+    scope = controls.cache_scope(who, messages, [temperature, max_tokens, requested_model], pol)
+    embedding_cost = 0.0
+    classifier_cost = 0.0
     sc_emb = None
     if sc_on:
         t0 = time.monotonic()
         sc_emb = _sem.embed(prompt)
+        embedding_cost = _sem.embedding_cost(prompt) if sc_emb else 0.0
         # Only reuse an answer one of THIS request's candidates served: the pinned
         # endpoint for passthrough, the policy's model set for finops-auto.
         allowed = [m.id for m in candidates]
-        hit = (_sem.lookup(prompt, sc_cfg.get("threshold"), embedding=sc_emb, served_ids=allowed)
+        hit = (_sem.lookup(prompt, sc_cfg.get("threshold"), embedding=sc_emb, served_ids=allowed, scope=scope)
                if sc_emb else None)
         if hit:
             meta = hit["meta"]
-            saved = float(meta.get("costUsd") or 0.0)
-            _sem.note_hit(saved)
+            saved = float(meta.get("answerCostUsd") or 0.0)
+            _sem.note_hit(saved - embedding_cost)
             tier = meta.get("servedTier", "small-oss")
             cached = dict(hit["response"])
             cached["id"] = "chatcmpl-" + uuid.uuid4().hex[:24]
             cached["created"] = int(time.time())
+            cached["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             finops = {
                 "requestedModel": requested_model or "finops-auto",
                 "mode": "auto" if is_auto else "passthrough",
@@ -247,12 +253,14 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
                 "requiredTier": tier,
                 "requiredTierLabel": _TIER_LABEL.get(tier, tier),
                 "bandLabel": None, "matchedRule": None,
-                "costUsd": 0.0,
+                "costUsd": embedding_cost,
+                "costComponents": {"answerUsd": 0.0, "embeddingUsd": embedding_cost, "classifierUsd": 0.0},
                 "baselineUsd": saved,
                 "baselineModel": meta.get("servedShort", "cache"),
-                "savingsUsd": saved,
-                "savingsPct": 100.0 if saved > 0 else 0.0,
-                "inputTokens": 0, "outputTokens": 0,
+                "savingsUsd": saved - embedding_cost,
+                "savingsPct": (saved - embedding_cost) / saved * 100 if saved > 0 else 0.0,
+                "inputTokens": 0, "outputTokens": 0, "billedInputTokens": 0,
+                "logicalInputTokens": max(1, len(prompt) // 4),
                 "latencyMs": round((time.monotonic() - t0) * 1000),
                 "candidates": [m.short for m in candidates],
                 "guardrail": guard_note,
@@ -267,13 +275,13 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     # Manual override (Context routing "Manual" mode): the caller supplies a
     # 0-100 complexity, so skip the classifier and route on that number. Any other
     # value falls through to automatic classification (the default finops-auto path).
-    cx_override = (options or {}).get("complexity")
+    cx_override = (options or {}).get("complexity") if demo and not _saved_policy() else None
     if isinstance(cx_override, (int, float)) and not isinstance(cx_override, bool) and 0 <= cx_override <= 100:
         cx = int(cx_override)
     else:
         router_model = pol.get("routerModel")
         if not demo and router_model:
-            cx = gateway.classify_complexity(prompt, router_model)
+            cx, classifier_cost = gateway.classify_complexity(prompt, router_model, with_cost=True)
         else:
             cx = routing.classify(prompt)
 
@@ -281,44 +289,53 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     base_req, band_label, matched_kw = gateway.resolve_policy(cx, prompt, pol.get("bands"), pol.get("policy"))
 
     # ---- Live budget: cap/block against REAL month-to-date spend --------------
-    # Unlike the demo slider, this reads the actual last-30-day spend from the cached
+    # Unlike the demo slider, this reads the configured Unity Gateway budget spend, falling back to UTC calendar-month
     # system-tables overview and applies the admin's per-threshold action (cap the
     # ceiling tier, or block) automatically as real spend rises toward the cap.
     budget_info = None
     ceiling_rank = _RANK["frontier"]  # no cap by default
     bud = pol.get("budget") or {}
-    if is_auto and bud.get("enabled") and bud.get("capUsd"):
+    if bud.get("enabled") and bud.get("capUsd"):
         from . import costcache
         cap = float(bud["capUsd"])
         # A what-if `consumedPct` override drives the budget as if spend were at that
         # level - it keeps the interactive "slide spend up, watch routing tighten" demo
         # working even when real month-to-date spend is ~0. Without it, enforce against
-        # REAL last-30-day spend from the cached system-tables overview.
+        # REAL configured budget spend, falling back to calendar month-to-date.
         cx_override = bud.get("consumedPct")
-        simulated = isinstance(cx_override, (int, float)) and not isinstance(cx_override, bool)
+        simulated = demo and isinstance(cx_override, (int, float)) and not isinstance(cx_override, bool)
+        status = None
         spend_source = "simulated"
         if simulated:
             consumed_pct = max(0.0, min(100.0, float(cx_override)))
             mtd = cap * consumed_pct / 100.0
         else:
-            # Prefer the Unity Gateway Budget Spend Status API (the hard-cap budget's own
-            # view of spend); else the 30-day billed spend from system tables.
             from . import budgets
-            st = budgets.spend_status()
-            if st:
-                consumed_pct = max(0.0, min(100.0, st["consumedPct"]))
-                mtd = cap * consumed_pct / 100.0
-                spend_source = st["source"]
+            status = budgets.spend_status() if not demo else None
+            if status:
+                consumed_pct = float(status["consumedPct"])
+                mtd = status.get("spendUsd")
+                if mtd is None:
+                    mtd = cap * consumed_pct / 100.0
+                spend_source = status["source"]
             else:
-                mtd = costcache.spend_last_30d()
-                consumed_pct = (min(100.0, mtd / cap * 100) if cap > 0 else 0.0) if mtd is not None else None
-                spend_source = "system-tables-30d"
+                mtd = costcache.spend_month_to_date()
+                consumed_pct = min(100.0, mtd / cap * 100) if mtd is not None else None
+                spend_source = "system-tables-calendar-month"
+        unavailable = bud.get("unavailableAction", "fail-closed")
+        budget_info = {"period": (status.get("period") or "configured Unity Gateway budget period")
+                       if not simulated and status else "calendar month-to-date UTC", "spendSource": spend_source,
+                       "unavailableAction": unavailable, "spendAvailable": mtd is not None,
+                       "simulation": simulated}
+        if consumed_pct is None and unavailable != "fail-open":
+            raise ProxyError(503, "Budget spend unavailable (fail-closed)", "budget_unavailable",
+                             {"budget": budget_info})
         if consumed_pct is not None:
             action, note = gateway._budget_ceiling(
                 consumed_pct, bud.get("downgradeAtPct"), bud.get("openOnlyAtPct"),
                 bud.get("downgradeAction"), bud.get("openOnlyAction"))
             if action == "block":
-                raise ProxyError(429, f"Budget cap reached: ${mtd:,.0f} of ${cap:,.0f} 30-day cap "
+                raise ProxyError(429, f"Budget cap reached: ${mtd:,.0f} of ${cap:,.0f} calendar-month cap "
                                       f"({consumed_pct:.0f}%). Request refused - no model called.",
                                  "budget_block",
                                  {"budget": {"mtdUsd": round(mtd, 2), "capUsd": cap,
@@ -326,7 +343,7 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
                                              "spendSource": spend_source, "enforcedBy": "app"}})
             if action in _RANK:
                 ceiling_rank = _RANK[action]
-            budget_info = {"mtdUsd": round(mtd, 2), "capUsd": cap, "consumedPct": round(consumed_pct, 1),
+            budget_info = {**budget_info, "mtdUsd": round(mtd, 2), "capUsd": cap, "consumedPct": round(consumed_pct, 1),
                            "ceiling": action, "note": note, "spendSource": spend_source,
                            # Tier downgrades are app-enforced; the Unity Gateway budget (if
                            # configured) is the hard cap and never downgrades.
@@ -337,6 +354,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         return min(ms, key=lambda m: m.cost_usd(in_est, out_est))
 
     if not is_auto:
+        if _RANK[candidates[0].tier] > ceiling_rank:
+            raise ProxyError(429, "Requested model exceeds budget ceiling", "budget_block")
         chosen = candidates[0]  # passthrough: govern the one endpoint the caller named
     else:
         base_rank = _RANK[base_req]
@@ -349,15 +368,17 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
             top = max(_RANK[m.tier] for m in under_cap)
             chosen = _cheapest([m for m in under_cap if _RANK[m.tier] == top])
         else:  # every pick is pricier than the cap → cheapest overall
-            chosen = _cheapest(candidates)
+            raise ProxyError(429, "No candidate within budget ceiling", "budget_block")
 
     # ---- Compress the last user turn (real - the compressed text is sent) ----
-    comp = compress.compress_prompt(prompt)
-    send_messages = list(messages)
-    if user_turns:
-        # Rebuild with the compressed (and guardrail-masked) content on the last user turn.
-        last_idx = max(i for i, m in enumerate(send_messages) if m.get("role") == "user")
-        send_messages[last_idx] = {**send_messages[last_idx], "content": comp["compressed"] or prompt}
+    comp = None
+    send_messages = messages
+    if (pol.get("compression") or {}).get("enabled"):
+        comp = compress.compress_prompt(prompt)
+        send_messages = [dict(m) for m in messages]
+        last_idx = max(i for i, m in enumerate(messages) if m.get("role") == "user")
+        if isinstance(send_messages[last_idx].get("content"), str):
+            send_messages[last_idx]["content"] = comp["compressed"]
 
     # ---- Output-shaping optimization (opt-in) --------------------------------
     # The net-positive lever: a small system directive + a max_tokens cap that trims
@@ -378,9 +399,13 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
     fb_order = [i for i in (fb_cfg.get("order") or []) if i in by_id] if fb_on else []
     if fb_on and not fb_order:
         fb_order = [m.id for m in candidates]
+    fb_order = [i for i in fb_order if _RANK[by_id[i].tier] <= ceiling_rank
+                and by_id[i].cost_usd(in_est, out_est) <= chosen.cost_usd(in_est, out_est)]
     chain = [chosen] + [by_id[i] for i in fb_order if i != chosen.id] if fb_on else [chosen]
 
     # ---- Serve -----------------------------------------------------------
+    finish = "stop"
+    logical_tokens = sum(max(1, len(_text(m.get("content"))) // 4) for m in messages)
     served = chosen
     fb_fired = False
     fb_from = None
@@ -411,6 +436,8 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
                                         continue_on_length=not opt_on, tags=tags)
                 answer = live["answer"] or "(no answer returned)"
                 in_tok, out_tok, latency = live["input_tokens"], live["output_tokens"], live["latency_ms"]
+                finish = live.get("finish_reason", "stop")
+                logical_tokens = live.get("logical_input_tokens", logical_tokens)
                 served = cand
                 if idx > 0:
                     fb_fired = True
@@ -430,9 +457,17 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
             raise ProxyError(502, f"All candidate model services failed. Last error: {str(last_err)[:180]}",
                              "upstream_error", {"routedTo": {"id": chosen.id, "short": chosen.short}})
 
+    output_config = {**gr, "enabled": gr.get("enabled") and gr.get("outputEnabled", True)}
+    scanned, output_findings = controls.scan_messages([{"content": answer}], output_config)
+    if output_findings and gr.get("mode", "block") == "block":
+        raise ProxyError(400, "App-layer output guardrail blocked response", "output_guardrail_block",
+                         controls.guardrail_receipt(output_findings, "block"))
+    answer = scanned[0]["content"]
+
     # ---- Cost / savings (vs the priciest candidate that was on the table) ----
     baseline = max(candidates, key=lambda m: m.cost_usd(in_tok, out_tok))
-    cost = served.cost_usd(in_tok, out_tok)
+    answer_cost = served.cost_usd(in_tok, out_tok)
+    cost = answer_cost + embedding_cost + classifier_cost
     base_cost = baseline.cost_usd(in_tok, out_tok)
     savings = base_cost - cost
     savings_pct = round(savings / base_cost * 100, 1) if base_cost > 0 else 0.0
@@ -454,6 +489,10 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         "savingsUsd": savings,
         "savingsPct": savings_pct,
         "inputTokens": in_tok,
+        "billedInputTokens": in_tok,
+        "logicalInputTokens": logical_tokens,
+        "costComponents": {"answerUsd": answer_cost, "embeddingUsd": embedding_cost, "classifierUsd": classifier_cost},
+        "guardrailLayer": "app-layer; complements Unity Gateway service policies",
         "outputTokens": out_tok,
         "latencyMs": latency,
         "candidates": [m.short for m in candidates],
@@ -478,11 +517,11 @@ def serve(messages: list[dict], requested_model: str | None = None, options: dic
         } if opt_on else None,
         "demo": demo,
     }
-    resp = _openai_response(served, answer, in_tok, out_tok)
+    resp = _openai_response(served, answer, in_tok, out_tok, finish)
     # Store the served answer so a semantically-equivalent prompt is a hit next time.
     if sc_on and answer and not answer.startswith("[error"):
         _sem.put(prompt, resp, {
             "servedShort": served.short, "servedId": served.id, "servedTier": served.tier,
-            "costUsd": cost, "inTok": in_tok, "outTok": out_tok, "complexity": cx,
-        }, embedding=sc_emb)
+            "answerCostUsd": answer_cost, "costUsd": cost, "inTok": in_tok, "outTok": out_tok, "complexity": cx,
+        }, embedding=sc_emb, scope=scope)
     return resp, finops

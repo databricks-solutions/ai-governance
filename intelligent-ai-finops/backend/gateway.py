@@ -260,7 +260,7 @@ def _budget_ceiling(consumed_pct: float, downgrade_at: float | None = None,
     return "frontier", ""
 
 
-def classify_complexity(prompt: str, model_id: str) -> int:
+def classify_complexity(prompt: str, model_id: str, with_cost: bool = False):
     """Live routing: ask the ROUTING LLM to score the prompt's complexity 0-100 and
     route on that. Small models answer this in one cheap call; on any failure fall
     back to the heuristic classifier so routing never blocks."""
@@ -271,15 +271,19 @@ def classify_complexity(prompt: str, model_id: str) -> int:
         "Judge difficulty, not length. Respond with ONLY the integer.\n\n"
         f"Question:\n{prompt}"
     )
+    classifier_cost = 0.0
     try:
         r = models.live_query(models.by_id(model_id), rubric, max_tokens=8, temperature=0.0,
                               tags={"routing": "classifier"})
+        classifier_cost = r["cost_usd"]
         m = re.search(r"\d{1,3}", r.get("answer") or "")
         if m:
-            return max(0, min(100, int(m.group())))
+            score = max(0, min(100, int(m.group())))
+            return (score, r["cost_usd"]) if with_cost else score
     except Exception:  # noqa: BLE001 - fall back to the heuristic classifier
         pass
-    return routing.classify(prompt or "")
+    score = routing.classify(prompt or "")
+    return (score, classifier_cost) if with_cost else score
 
 
 def run(selected_ids: list[str], features: list[str], complexity: int | None = None,
@@ -491,7 +495,8 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
     # V2 true router: compress the prompt (and select/trim the tool schemas) BEFORE
     # the model call, so the request that actually leaves is smaller. Both are
     # measured so the saving is provable; the compressed prompt is what we send.
-    prompt_comp = compress.compress_prompt(prompt or "")
+    prompt_comp = compress.compress_prompt(prompt or "") if "compression" in features else {
+        "compressed": prompt or "", "tokensBefore": 0, "tokensAfter": 0, "savedTokens": 0, "savedPct": 0}
     from . import tools as tools_mod
     tool_catalog, tool_source = tools_mod.catalog()  # REAL UC functions when configured, else sample
     tool_comp = compress.compress_tools(prompt or "", tool_catalog)
@@ -536,7 +541,14 @@ def run(selected_ids: list[str], features: list[str], complexity: int | None = N
                                                "required_tier": base_req, "complexity": cx})
                 answer = live["answer"] or "(no answer returned)"
                 in_tok, out_tok, latency = live["input_tokens"], live["output_tokens"], live["latency_ms"]
-                judge_score, judge_reason = judge.score_and_reason(prompt or "", answer)
+                from .appconfig import load_config
+                try:
+                    if load_config()["judgeEnabled"]:
+                        judge_score, judge_reason = judge.score_and_reason(prompt or "", answer)
+                    else:
+                        judge_score, judge_reason = None, "Judge disabled"
+                except Exception:  # noqa: BLE001 - optional judging must not retry inference
+                    judge_score, judge_reason = None, "Judge unavailable"
                 served = cand
                 if idx > 0:  # the routed model failed; a fallback served
                     fb_fired = True

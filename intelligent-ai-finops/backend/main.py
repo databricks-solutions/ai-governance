@@ -6,10 +6,11 @@ Demo mode synthesises realistic numbers so the app runs offline; live mode
 (/ai-gateway/mlflow/v1/chat/completions, request tags on every call). The
 engines live in the sibling modules: compare, gateway, judge, models, pipeline.
 """
+import logging
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -27,6 +28,7 @@ for _k in ("FINOPS_WAREHOUSE_ID", "LAKEBASE_ENDPOINT", "LAKEBASE_HOST",
 
 from . import compare, gateway, judge, models, optimize, pipeline
 from .appconfig import load_config
+from .authz import require_admin
 
 app = FastAPI(title="Intelligent AI FinOps")
 
@@ -70,7 +72,7 @@ def health():
 def get_config():
     """Curated model-service registry (rate-card estimates + lifecycle), policy, flags (§4)."""
     cfg = load_config()
-    return JSONResponse({**cfg, "models": models.registry_dicts()})
+    return JSONResponse({**cfg, "models": models.registry_dicts(), "adminAuthorization": "demo: everyone allowed" if cfg["demoMode"] else "FINOPS_ADMINS allow-list"})
 
 
 @app.get("/api/cost/overview")
@@ -90,6 +92,10 @@ def _warm_cost_cache():
     recomputes / falls back to demo on demand)."""
     import threading
     from . import costcache
+    from . import proxy
+    warning = costcache.budget_source_warning(proxy._saved_policy(), load_config())
+    if warning:
+        logging.getLogger(__name__).warning(warning)
     threading.Thread(target=lambda: costcache.overview(30), daemon=True).start()
 
 
@@ -127,7 +133,7 @@ class GatewayUpdateIn(BaseModel):
     patch: dict         # {update_mask_path: value}, e.g. {"config.rate_limits": [...]}
 
 
-@app.post("/api/governance/update")
+@app.post("/api/governance/update", dependencies=[Depends(require_admin)])
 def governance_update(body: GatewayUpdateIn, request: Request):
     """PATCH a model service's Unity Gateway config AS THE SIGNED-IN USER (Databricks Apps
     on-behalf-of-user token). Allowed paths: config.rate_limits,
@@ -147,7 +153,7 @@ class GrantIn(BaseModel):
     principal: str      # user email, account group, or service-principal application id
 
 
-@app.post("/api/governance/grant")
+@app.post("/api/governance/grant", dependencies=[Depends(require_admin)])
 def governance_grant(body: GrantIn, request: Request):
     """GRANT EXECUTE on a model service (the UC privilege that replaces serving-endpoint
     CAN_QUERY), as the signed-in user. USE CATALOG / USE SCHEMA on the parents are not
@@ -161,7 +167,7 @@ def governance_grant(body: GrantIn, request: Request):
         return JSONResponse({"ok": False, "error": str(e)[:200], "asUser": bool(user_token)})
 
 
-@app.get("/api/compare/lane")
+@app.get("/api/compare/lane", deprecated=True)
 def compare_lane(prompt: str, modelId: str, judgeModel: str | None = None):  # noqa: N803 - query param names match client
     """Stream one Compare lane as SSE (§6.1). The client opens one per lane."""
     demo = load_config()["demoMode"]
@@ -170,6 +176,17 @@ def compare_lane(prompt: str, modelId: str, judgeModel: str | None = None):  # n
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
+
+
+class CompareIn(BaseModel):
+    prompt: str
+    modelId: str
+    judgeModel: str | None = None
+
+
+@app.post("/api/compare/lane")
+def compare_lane_post(body: CompareIn):
+    return compare_lane(body.prompt, body.modelId, body.judgeModel)
 
 
 @app.get("/api/pipeline/meta")
@@ -181,9 +198,12 @@ def pipeline_meta():
 @app.post("/api/gateway/run")
 def gateway_run(body: GatewayIn, request: Request):
     """Route a question over the customer's selected models (the Gateway box).
-    Live mode calls the chosen model for a real answer + judge score; demo mode
-    synthesises so it runs offline. App-layer guardrails + rate limits are enforced
-    here per the signed-in user (from the forwarded identity header)."""
+    Demo mode synthesises an answer offline. Live requests use the inference
+    proxy so saved router policy always governs inference."""
+    if not load_config()["demoMode"]:
+        return JSONResponse({"error": "This demonstration route only supports demo mode. "
+                            "Use /v1/chat/completions for live requests with mandatory saved policy."},
+                            status_code=403)
     who = request.headers.get("x-forwarded-email") or request.headers.get("x-forwarded-preferred-username") or "you"
     return JSONResponse(gateway.run(body.models, body.features, complexity=body.complexity,
                                     prompt=body.prompt, budget=body.budget,
@@ -209,7 +229,7 @@ def get_fallback_policy():
     return JSONResponse(saved or {"enabled": True, "order": []})
 
 
-@app.post("/api/governance/fallback")
+@app.post("/api/governance/fallback", dependencies=[Depends(require_admin)])
 def save_fallback_policy(body: FallbackPolicyIn):
     """Persist the admin's fallback policy to Lakebase so it survives restarts/replicas.
     Used only as the labelled app-side fallback (see get_fallback_policy). Degrades to in-memory
@@ -236,6 +256,9 @@ class RouterPolicyIn(BaseModel):
     guardrails: dict | None = None       # {enabled, pii, mode, keywords}
     rateLimit: dict | None = None        # {enabled, perMin}
     fallback: dict | None = None         # {enabled, order:[id,...]}
+    budget: dict | None = None
+    semanticCache: dict | None = None
+    compression: dict | None = None
     optimize: dict | None = None         # {enabled, targetWords} output-shaping
 
 
@@ -249,13 +272,13 @@ def get_router_policy():
     return JSONResponse(saved or {"models": [m.id for m in reg.registry()], "bands": None, "policy": None})
 
 
-@app.post("/api/gateway/policy")
+@app.post("/api/gateway/policy", dependencies=[Depends(require_admin)])
 def save_router_policy(body: RouterPolicyIn):
     """Persist the admin's router policy so `finops-auto` behaves the same across
     restarts/replicas. Degrades to in-memory only (saved:false) if Lakebase is down."""
     from . import lakebase
     payload = {k: getattr(body, k) for k in ("models", "bands", "policy", "routerModel",
-                                             "guardrails", "rateLimit", "fallback", "optimize")
+                                             "guardrails", "rateLimit", "fallback", "optimize", "budget", "semanticCache", "compression")
                if getattr(body, k) is not None}
     saved = lakebase.put("router_policy", payload)  # True only if the write landed
     return JSONResponse({"ok": True, "saved": saved, "policy": payload})
@@ -274,7 +297,7 @@ def get_app_config():
     return JSONResponse(saved or {})
 
 
-@app.post("/api/gateway/appconfig")
+@app.post("/api/gateway/appconfig", dependencies=[Depends(require_admin)])
 async def save_app_config(request: Request):
     from . import lakebase
     body = await request.json()
@@ -321,7 +344,7 @@ def gateway_cache_stats():
     return JSONResponse(semcache.stats())
 
 
-@app.post("/api/gateway/cache/clear")
+@app.post("/api/gateway/cache/clear", dependencies=[Depends(require_admin)])
 def gateway_cache_clear():
     """Reset the semantic cache + its stats (demo control, so a fresh run starts clean)."""
     from . import semcache
@@ -388,7 +411,7 @@ async def openai_chat(request: Request):
                 yield chunk({"content": buf}); buf = ""
         if buf:
             yield chunk({"content": buf})
-        yield chunk({}, finish="stop")
+        yield chunk({}, finish=resp["choices"][0]["finish_reason"])
         yield f"data: {json.dumps({'x_finops': finops})}\n\n"
         yield "data: [DONE]\n\n"
 
@@ -409,7 +432,12 @@ def judge_answer(body: JudgeIn):
     mode per-lane scores are synthesised, so the client only calls this live."""
     if load_config()["demoMode"]:
         return JSONResponse({"score": None, "note": "judging synthesised in demo mode"})
-    return JSONResponse({"score": judge.score(body.prompt, body.answer)})
+    if not load_config()["judgeEnabled"]:
+        return JSONResponse({"score": None, "available": False, "note": "Judge disabled"})
+    try:
+        return JSONResponse({"score": judge.score(body.prompt, body.answer), "available": True})
+    except Exception:  # noqa: BLE001 - optional judge
+        return JSONResponse({"score": None, "available": False, "note": "Judge unavailable"})
 
 
 # Static frontend last so /api/* takes precedence. Guard so `uvicorn` still

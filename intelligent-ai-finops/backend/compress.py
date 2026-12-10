@@ -33,14 +33,26 @@ _FILLER = re.compile(
 )
 
 
+# Fences (including an unfinished fence), inline code and quoted strings are
+# immutable spans. Apostrophes inside words are contractions, not quote openers.
+_PROTECTED = re.compile(
+    r"(?P<fence>```|~~~)[\s\S]*?(?:(?P=fence)|\Z)"
+    r"|(?P<tick>`+)[\s\S]*?(?P=tick)"
+    r'|"(?:\\.|[^"\\])*"'
+    r"|(?<!\w)'(?:\\.|[^'\\]|(?<=\w)'(?=\w))*'(?!\w)"
+    r"|(?m:^[ \t]+[^\n]*)"
+)
+
+
 def compress_prompt(text: str | None) -> dict:
     original = text or ""
-    c = original
-    c = _FILLER.sub("", c)                       # drop polite filler
-    c = re.sub(r"[ \t]{2,}", " ", c)             # collapse runs of spaces
-    c = re.sub(r"\n{3,}", "\n\n", c)             # collapse blank lines
-    c = re.sub(r"\s+([.,;:!?])", r"\1", c)       # tighten punctuation spacing
-    c = re.sub(r"[ \t]{2,}", " ", c).strip()
+    pieces = []
+    start = 0
+    for match in _PROTECTED.finditer(original):
+        pieces.extend((_FILLER.sub("", original[start:match.start()]), match.group()))
+        start = match.end()
+    pieces.append(_FILLER.sub("", original[start:]))
+    c = "".join(pieces)
     before, after = _tok(original), _tok(c)
     win = after < before
     sent = after if win else before  # the original is sent when compression doesn't help

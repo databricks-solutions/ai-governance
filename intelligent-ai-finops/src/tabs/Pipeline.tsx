@@ -486,7 +486,7 @@ export function Pipeline() {
               <div className="mb-2 flex flex-wrap items-center gap-3">
                 <span className="font-body text-[11px] font-semibold uppercase tracking-[.22em] text-lava">Context routing</span>
                 {/* Persona toggle - User sees a simple ask; Admin sees governance + budget */}
-                <PersonaToggle persona={persona} onChange={setPersona} />
+                <span className="text-xs">Demo persona</span><PersonaToggle persona={persona} onChange={setPersona} />
               </div>
               <h2 className="font-display text-[clamp(20px,2.4vw,28px)] font-bold tracking-[-.02em] text-white">Route to Unity Gateway</h2>
               <p className="mt-2 max-w-[80ch] text-[13px] text-white/65">
@@ -1211,7 +1211,7 @@ function BudgetForm({ budgetOn, setBudgetOn, capUsd, setCapUsd, consumedPct, set
               className="num w-[130px] rounded bg-white/10 px-2.5 py-1.5 text-[12px] text-white ring-1 ring-white/10 outline-none" />
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <span className="w-[92px] shrink-0 text-[11px] text-white/45">Consumed</span>
+            <span className="w-[92px] shrink-0 text-[11px] text-white/45">Consumed (simulation)</span>
             <input type="number" min={0} max={100} step={1} value={consumedPct}
               onChange={(e) => setConsumedPct(clampPct(Number(e.target.value)))}
               className="num w-[72px] rounded bg-white/10 px-2.5 py-1.5 text-right text-[12px] text-white ring-1 ring-white/10 outline-none" />
@@ -1224,7 +1224,7 @@ function BudgetForm({ budgetOn, setBudgetOn, capUsd, setCapUsd, consumedPct, set
               exact confusion point - make it explicit. */}
           {!effect && (
             <div className="rounded-lg bg-white/[0.05] px-3 py-2 text-[11.5px] leading-[1.5] text-white/60 ring-1 ring-amber/25">
-              <span className="font-semibold text-amber">No cap active</span> at {consumedPct}% consumed - routing follows complexity only (a complex prompt still goes to the Complex category). Raise <b className="text-white/80">Consumed</b> to ≥{minTrigger}% or lower a threshold below {consumedPct}% to engage a cap.
+              <span className="font-semibold text-amber">No cap active</span> at {consumedPct}% consumed - routing follows complexity only (a complex prompt still goes to the Complex category). Raise <b className="text-white/80">Consumed (simulation)</b> to ≥{minTrigger}% or lower a threshold below {consumedPct}% to engage a cap.
             </div>
           )}
           {capUsd != null && (
@@ -1236,7 +1236,7 @@ function BudgetForm({ budgetOn, setBudgetOn, capUsd, setCapUsd, consumedPct, set
                   <span key={i} className="absolute top-0 h-full w-px bg-white/60" style={{ left: `${p}%` }} />
                 ))}
               </div>
-              <div className="num mt-1.5 text-[11px] text-white/45">spent ${Math.round((capUsd * consumedPct) / 100).toLocaleString()} / ${capUsd.toLocaleString()} · near-real-time</div>
+              <div className="num mt-1.5 text-[11px] text-white/45">spent ${Math.round((capUsd * consumedPct) / 100).toLocaleString()} / ${capUsd.toLocaleString()} · simulation</div>
             </div>
           )}
 

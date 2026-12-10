@@ -325,6 +325,46 @@ In the manual path, `app.yaml` supplies the env, so set your values there (the b
   Overview totals and budget spend use unlimited aggregates; only display lists are capped.
 - **Out of scope by design:** end-user auth beyond the Databricks Apps identity.
 
+## Application security and cost semantics
+
+Production configuration writes require the forwarded identity in FINOPS_ADMINS
+(comma-separated email allow-list). Databricks Apps must supply trusted identity
+headers and prevent clients from reaching the process directly. Missing identities
+or an empty allow-list deny writes. Demo mode explicitly allows all configuration
+writes; the UI persona switch only demonstrates presentation and grants no authority.
+
+Saved router controls are mandatory: request overrides may only tighten them (enable
+guardrails, lower a budget, narrow models or disable fallback). Live inference uses
+/v1/chat/completions; /api/gateway/run only supports demo mode. App-layer input scanning covers every message/text
+part, and output scanning defaults on with guardrails (outputEnabled: false opts out).
+These controls complement Unity Gateway service policies.
+
+Semantic reuse partitions by requester, policy hash/version and generation settings.
+Multi-turn, multipart and custom-generation requests skip cache reuse. Receipts include
+embedding estimates (FINOPS_EMBED_USD_PER_1M, default $0.10/million estimated input
+tokens), classifier cost, billed input tokens across continuation rounds, logical
+initial input size, and the upstream finish reason. Costs represent estimates; unknown
+rate-card models carry null cost and an unpriced flag rather than a guessed rate.
+
+Router budgets prefer Unity Gateway Budget Spend Status (FINOPS_ACCOUNT_ID and
+FINOPS_BUDGET_ID), then fall back to cached UTC calendar month-to-date billed spend.
+The receipt identifies the source and its period. budget.unavailableAction
+defaults to fail-closed (503 when spend data cannot load); fail-open explicitly
+allows routing and reports unavailable spend in the receipt. Persist budget configuration
+through /api/gateway/policy. The consumed-percent UI is a simulation; production
+ignores that slider. App-side fallback stays within the budget tier and primary price
+ceiling; Unity Gateway retains ownership of service-level fallback policy.
+
+Prompt compression defaults off (compression.enabled opts in); structured or quoted
+spans retain their exact bytes and multipart messages retain non-text parts. Compare uses
+POST for prompts; its legacy GET endpoint remains deprecated for compatibility.
+
+FINOPS_ADMIN_GROUP does not grant access in this implementation: group resolution
+requires a trusted identity provider. Expand the approved group membership into
+FINOPS_ADMINS. Never use client-supplied group headers. See the commented deployment
+entries in app.yaml. Budget readiness/startup warnings identify fail-closed policies
+without a configured spend source; live sources still require working permissions.
+
 ## Related sections
 
 - [Coding agents](../accelerators/coding-agents/) — agent usage tracking and rate limits.

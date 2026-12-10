@@ -9,10 +9,14 @@ failure returns a demo marker so callers degrade gracefully - never hard-fail.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
+from threading import Lock
 
 from .appconfig import load_config
 
 _OV_CACHE: dict[int, tuple[float, dict]] = {}  # keyed by window (days)
+_MTD_CACHE: dict[str, tuple[float, dict]] = {}
+_MTD_LOCK = Lock()
 _OV_TTL = 300.0  # 5 min - the system-tables scan is the slow part
 
 
@@ -47,3 +51,54 @@ def spend_last_30d() -> float | None:
     if ov.get("source") != "system_tables":
         return None
     return float((ov.get("totals") or {}).get("spendUsd") or 0.0)
+
+
+def spend_month_to_date() -> float | None:
+    """UTC month-to-date billed spend, cached in memory then Lakebase for 5 min."""
+    cfg = load_config()
+    if cfg.get("demoMode") or cfg.get("dataSource") != "system_tables" or not cfg.get("warehouseId"):
+        return None
+    from . import datasource, lakebase
+    # Month and warehouse are part of the key: never reuse the previous month's
+    # balance across the UTC boundary or a changed warehouse configuration.
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    key = f"budget_mtd_utc_{cfg['warehouseId']}_{month}"
+    with _MTD_LOCK:
+        now = time.time()
+        hit = _MTD_CACHE.get(key)
+        if hit and now - hit[0] < _OV_TTL:
+            return hit[1]["spendUsd"]
+        payload = lakebase.get(key, _OV_TTL)
+        if payload is not None:
+            _MTD_CACHE[key] = (now, payload)
+            return payload["spendUsd"]
+        sql = datasource.spend_cte_sql(32)
+        sql += (" SELECT sum(usd) AS usd FROM all_spend WHERE usage_date >= "
+                "date_trunc('MONTH', to_date(convert_timezone('UTC', current_timestamp())))")
+        try:
+            rows = datasource._run(cfg["warehouseId"], sql)
+            spend = float(rows[0]["usd"] or 0) if rows else 0.0
+        except Exception:  # noqa: BLE001 - unavailable invokes configured budget behavior
+            spend = None
+        payload = {"spendUsd": spend}
+        _MTD_CACHE.clear()
+        _MTD_CACHE[key] = (now, payload)
+        lakebase.put(key, payload)
+        return spend
+
+
+def budget_source_warning(policy: dict, cfg: dict) -> str | None:
+    """Configuration-only readiness check: no workspace calls or paid probes."""
+    import os
+
+    budget = policy.get("budget") or {}
+    if not budget.get("enabled") or budget.get("unavailableAction", "fail-closed") == "fail-open":
+        return None
+    account_source = bool(os.getenv("FINOPS_ACCOUNT_ID") and os.getenv("FINOPS_BUDGET_ID"))
+    table_source = cfg.get("dataSource") == "system_tables" and bool(cfg.get("warehouseId"))
+    if cfg.get("demoMode") or not (account_source or table_source):
+        return ("Budget enabled with fail-closed but no live spend source is configured: "
+                "requests without an explicit demo spend simulation will return 503. Configure "
+                "FINOPS_ACCOUNT_ID + FINOPS_BUDGET_ID or FINOPS_DATA_SOURCE=system_tables + "
+                "FINOPS_WAREHOUSE_ID, or explicitly choose budget.unavailableAction=fail-open.")
+    return None

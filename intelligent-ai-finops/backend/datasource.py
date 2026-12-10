@@ -143,7 +143,7 @@ def spend_by_requester_sql(days: int) -> str:
         WHERE requester IS NOT NULL
         GROUP BY 1
         ORDER BY usd DESC
-        LIMIT 50"""
+"""
 
 
 def spend_daily_sql(days: int) -> str:
@@ -199,7 +199,7 @@ def chargeback_by_request_tag_sql(days: int, tag_key: str = "project") -> str:
                coalesce(h.requests, 0) AS requests
         FROM hosted_alloc h FULL OUTER JOIN ext e ON h.tag = e.tag
         ORDER BY usd DESC
-        LIMIT 50"""
+"""
 
 
 def usage_by_model_sql(days: int) -> str:
@@ -255,17 +255,13 @@ def _tier_for(model_name: str) -> str:
     return "small-oss"
 
 
-def _cost_usd(model_name: str, in_tok: int, out_tok: int, dbu_to_usd: float) -> float:
+def _cost_usd(model_name: str, in_tok: int, out_tok: int, dbu_to_usd: float) -> float | None:
     """ESTIMATE: real tokens x published DBU rate card x $/DBU. Used for per-request
     receipts, counterfactual repricing, and the labelled demo fallback - not for billed
     spend when system.billing is readable."""
     m = _match(model_name)
     if m is None:
-        tier = _tier_for(model_name)
-        cands = [x for x in models.registry() if x.tier == tier]
-        m = min(cands, key=lambda x: x.dbu_out_per_1m) if cands else None
-    if m is None:
-        return 0.0
+        return None
     return (in_tok / 1e6) * m.dbu_in_per_1m * dbu_to_usd + (out_tok / 1e6) * m.dbu_out_per_1m * dbu_to_usd
 
 
@@ -300,7 +296,12 @@ def _run(warehouse_id: str, sql: str) -> list[dict]:
     if result is None or not result.data_array:
         return []
     cols = [c.name for c in resp.manifest.schema.columns]
-    return [dict(zip(cols, row)) for row in result.data_array]
+    rows = list(result.data_array)
+    while getattr(result, "next_chunk_index", None) is not None:
+        result = w.statement_execution.get_statement_result_chunk_n(
+            resp.statement_id, result.next_chunk_index)
+        rows.extend(result.data_array or [])
+    return [dict(zip(cols, row)) for row in rows]
 
 
 def _safe(warehouse_id: str, sql: str):
@@ -324,13 +325,13 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
     win = _usage_window(days)
 
     q_by_user = f"""
-        SELECT requester AS user, requester_type AS kind,
+        SELECT requester AS user, requester_type AS kind, destination_model AS model,
                count(*) AS requests,
                sum(coalesce(input_tokens,0)) AS in_tok,
                sum(coalesce(output_tokens,0)) AS out_tok
         FROM system.ai_gateway.usage
         WHERE {win} AND requester IS NOT NULL
-        GROUP BY 1,2 ORDER BY requests DESC LIMIT 25
+        GROUP BY 1,2,3 ORDER BY requests DESC
     """
     q_daily = f"""
         SELECT date(event_time) AS d,
@@ -412,11 +413,11 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
             seen_billed.add(key)
         else:
             cost = _cost_usd(r["model"], it, ot, est_d2u)
-        by_model.append({"model": r["model"], "tier": tier, "cost": cost, "count": req,
+        by_model.append({"model": r["model"], "tier": tier, "cost": cost, "unpriced": cost is None, "count": req,
                          "avgLatencyMs": float(r["avg_latency_ms"] or 0),
                          "p50LatencyMs": float(r.get("p50_latency_ms") or 0),
                          "p95LatencyMs": float(r.get("p95_latency_ms") or 0)})
-        by_tier[tier]["cost"] += cost
+        by_tier[tier]["cost"] += cost or 0
         by_tier[tier]["count"] += req
         by_tier[tier]["in_tok"] += it
         by_tier[tier]["out_tok"] += ot
@@ -429,7 +430,7 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
                              "avgLatencyMs": 0.0, "p50LatencyMs": 0.0, "p95LatencyMs": 0.0})
             by_tier[tier]["cost"] += usd
     total_cost = (hosted_usd + external_usd) if billed else sum(t["cost"] for t in by_tier.values())
-    by_model_sorted = sorted(by_model, key=lambda x: -x["cost"])
+    by_model_sorted = sorted(by_model, key=lambda x: -(x["cost"] or 0))
     frontier_in = by_tier["frontier"]["in_tok"]
     frontier_out = by_tier["frontier"]["out_tok"]
 
@@ -439,14 +440,33 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         return user.split("@")[-1] if user and "@" in user else "service-principal"
 
     billed_by_user = {r["user"]: float(r.get("usd") or 0) for r in (sp_user or [])}
-    by_user = [{"user": r["user"], "group": _group_of(r["user"]), "kind": r["kind"],
-                "cost": billed_by_user.get(r["user"], 0.0) if billed else _cost_usd_from_row(r, est_d2u),
-                "count": int(r["requests"] or 0)} for r in by_user_rows]
+    user_map = {}
+    for r in by_user_rows:
+        row = user_map.setdefault(r["user"], {"user": r["user"], "group": _group_of(r["user"]),
+                                             "kind": r["kind"], "cost": 0.0, "count": 0, "unpriced": False, "costSource": "estimated"})
+        cost = _cost_usd_from_row(r, est_d2u)
+        row["count"] += int(r["requests"] or 0)
+        row["unpriced"] |= cost is None
+        row["cost"] += cost or 0
+    for user, usd in billed_by_user.items():
+        row = user_map.setdefault(user, {"user": user, "group": _group_of(user), "kind": "unknown",
+                                        "count": 0, "unpriced": False})
+        row["cost"] = usd
+        row["unpriced"] = False
+        row["costSource"] = "billed"
+    by_user = list(user_map.values())
     groups: dict[str, dict] = {}
     for u in by_user:
-        g = groups.setdefault(u["group"], {"group": u["group"], "cost": 0.0, "count": 0})
+        g = groups.setdefault(u["group"], {"group": u["group"], "cost": 0.0, "count": 0, "unpriced": False})
+        g["unpriced"] |= u["unpriced"]
         g["cost"] += u["cost"]; g["count"] += u["count"]
-    by_group = sorted(groups.values(), key=lambda x: -x["cost"])
+    for row in by_user:
+        if row["unpriced"]:
+            row["cost"] = None
+    by_group = sorted(groups.values(), key=lambda x: -(x["cost"] or 0))
+    for group in by_group:
+        if group["unpriced"]:
+            group["cost"] = None
 
     frontier_spend = by_tier["frontier"]["cost"]
     if_large = (frontier_in / 1e6) * lg.dbu_in_per_1m * d2u + (frontier_out / 1e6) * lg.dbu_out_per_1m * d2u
@@ -458,6 +478,7 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
                "tier": _tier_for(r["destination_model"]),
                "costUsd": _cost_usd(r["destination_model"], int(r["in_tok"] or 0), int(r["out_tok"] or 0), d2u),
                "costEstimated": True,
+               "unpriced": _match(r["destination_model"]) is None,
                "latencyMs": float(r["latency_ms"] or 0)} for r in recent_rows]
 
     def _cheapest_in_tier(tier: str, it: int, ot: int):
@@ -499,14 +520,15 @@ def system_tables_overview(warehouse_id: str, days: int = 30, dbu_to_usd: float 
         "costSource": cost_source,
         "costSourceError": None if billed else sp_err,
         "windowDays": days,
-        "totals": {"spendUsd": total_cost, "requests": total_req,
+        "totals": {"spendUsd": total_cost if billed or not any(m.get("unpriced") for m in by_model) else None, "unpriced": not billed and any(m.get("unpriced") for m in by_model), "requests": total_req,
                    "hostedUsd": hosted_usd if billed else None,
                    "externalUsd": external_usd if billed else None},
         "byModel": by_model_sorted[:BY_MODEL_DISPLAY_LIMIT],
         "byModelTruncated": {
             "shown": min(len(by_model_sorted), BY_MODEL_DISPLAY_LIMIT),
             "total": len(by_model_sorted),
-            "hiddenUsd": sum(x["cost"] for x in by_model_sorted[BY_MODEL_DISPLAY_LIMIT:]),
+            "hiddenUsd": None if any(x["cost"] is None for x in by_model_sorted[BY_MODEL_DISPLAY_LIMIT:])
+            else sum(x["cost"] for x in by_model_sorted[BY_MODEL_DISPLAY_LIMIT:]),
             "billedSpendGroups": spend_groups if billed else None,
         } if len(by_model_sorted) > BY_MODEL_DISPLAY_LIMIT else None,
         "byTier": [{"tier": t, **v} for t, v in by_tier.items()],

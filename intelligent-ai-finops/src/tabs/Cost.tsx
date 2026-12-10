@@ -12,7 +12,7 @@ import { getCodingAgents, getReliability, type CodingAgents as CodingAgentsData,
 // dashboard (requests · latency · cost by endpoint) plus the two things it doesn't
 // give you out of the box: forward projection and the savings from routing.
 
-const usd = (n: number) => formatMoney(n); // table cells / tiles
+const usd = (n: number | null) => formatMoney(n); // table cells / tiles
 const perQ = (n: number) => formatPerQuery(n); // per-query figures
 const pct = (n: number) => formatPercent(n);
 // Compact count formatter (8.3k / 1.2M) for the daily-trend charts and tiles.
@@ -39,20 +39,20 @@ const TIER_LAT: Record<Tier, number> = { 'small-oss': 560, 'large-oss': 1500, fr
 const latOf = (r: RunRecord) => r.latencyMs ?? TIER_LAT[r.tier];
 
 // ---- V2: real cost/usage from Unity Catalog system tables --------------------
-interface CostOverview {
+export interface CostOverview {
   source: string; costSource?: string; windowDays: number;
-  totals: { spendUsd: number; requests: number };
-  byModel: { model: string; tier: Tier; cost: number; count: number; avgLatencyMs: number; p50LatencyMs?: number; p95LatencyMs?: number }[];
-  byModelTruncated?: { shown: number; total: number; hiddenUsd: number; billedSpendGroups: number | null } | null;
-  byTier: { tier: Tier; cost: number; count: number }[];
-  byUser: { user: string; group: string; cost: number; count: number }[];
-  byGroup: { group: string; cost: number; count: number }[];
+  totals: { spendUsd: number | null; requests: number; unpriced?: boolean };
+  byModel: { model: string; tier: Tier; cost: number | null; count: number; avgLatencyMs: number; p50LatencyMs?: number; p95LatencyMs?: number }[];
+  byModelTruncated?: { shown: number; total: number; hiddenUsd: number | null; billedSpendGroups: number | null } | null;
+  byTier: { tier: Tier; cost: number | null; count: number }[];
+  byUser: { user: string; group: string; costSource?: string; cost: number | null; count: number }[];
+  byGroup: { group: string; costSource?: string; cost: number | null; count: number }[];
   // Request-tag chargeback (datasource.chargeback_by_request_tag_sql). Hosted $ is a
   // token-share approximation per service/day; external $ uses its own request tags.
   chargeback?: { tagKey: string; method?: string; error?: string | null;
     rows: { tag: string; usd: number; hostedUsdAllocated: number; externalUsd: number; requests: number }[] };
   daily: { date: string; requests: number; users: number }[];
-  recent: { ts: string; user: string; model: string; tier: Tier; costUsd: number; latencyMs: number }[];
+  recent: { ts: string; user: string; model: string; tier: Tier; costUsd: number | null; latencyMs: number }[];
   frontierShare: { frontier: number; smaller: number; smallerPct: number };
   frontierDownroute: { requests: number; frontierSpendUsd: number; ifLargeUsd: number; ifSmallUsd: number; savedLargePct: number; savedSmallPct: number };
   counterfactual: Counterfactual;
@@ -94,7 +94,7 @@ export function Cost() {
   return <DemoCost loadingReal={loading} />;
 }
 
-function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; rangeDays: number; setRangeDays: (n: number) => void }) {
+export function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; rangeDays: number; setRangeDays: (n: number) => void }) {
   const [users, setUsers] = useState(5000);
   const [perUserQ, setPerUserQ] = useState(50);
   const [projOpen, setProjOpen] = useState(false);
@@ -102,27 +102,27 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
   const vol = users * perUserQ;
 
   const spend = data.totals.spendUsd, reqs = data.totals.requests;
-  const avg = reqs ? spend / reqs : 0;
+  const avg = spend === null ? null : reqs ? spend / reqs : 0;
   const dr = data.frontierDownroute, fs = data.frontierShare;
-  const potentialSaved = Math.max(0, dr.frontierSpendUsd - dr.ifLargeUsd);
-  const maxModelCost = Math.max(...data.byModel.map((m) => m.cost), 1e-9);
+  const potentialSaved = spend === null ? null : Math.max(0, dr.frontierSpendUsd - dr.ifLargeUsd);
+  const maxModelCost = Math.max(...data.byModel.map((m) => m.cost ?? 0), 1e-9);
   // Models outside the rows shown here (the API caps byModel; totals are never capped).
   const MODEL_ROWS = 8;
   const shownModels = data.byModel.slice(0, MODEL_ROWS);
   const modelTotal = data.byModelTruncated?.total ?? data.byModel.length;
   const hiddenModels = Math.max(0, modelTotal - shownModels.length);
-  const hiddenModelUsd = Math.max(0, data.totals.spendUsd - shownModels.reduce((a, m) => a + m.cost, 0));
-  const maxUserCost = Math.max(...data.byUser.map((u) => u.cost), 1e-9);
+  const hiddenModelUsd = spend === null ? null : Math.max(0, spend - shownModels.reduce((a, m) => a + (m.cost ?? 0), 0));
+  const maxUserCost = Math.max(...data.byUser.map((u) => u.cost ?? 0), 1e-9);
   // Chargeback: request-tag attribution is primary. The email-domain grouping is only a
   // labelled fallback for workspaces whose traffic carries no request tags yet.
   const cb = data.chargeback;
   const tagged = (cb?.rows ?? []).filter((r) => r.tag && r.tag !== '(untagged)' && r.usd > 0);
   const useTags = tagged.length > 0;
-  const cbRows: { key: string; cost: number; count: number }[] = useTags
+  const cbRows: { key: string; cost: number | null; count: number }[] = useTags
     ? (cb?.rows ?? []).map((r) => ({ key: r.tag, cost: r.usd, count: r.requests }))
     : data.byGroup.map((g) => ({ key: g.group, cost: g.cost, count: g.count }));
-  const maxGroupCost = Math.max(...cbRows.map((g) => g.cost), 1e-9);
-  const totalGroupCost = cbRows.reduce((s, g) => s + g.cost, 0) || 1e-9;
+  const maxGroupCost = Math.max(...cbRows.map((g) => g.cost ?? 0), 1e-9);
+  const totalGroupCost = cbRows.reduce((s, g) => s + (g.cost ?? 0), 0) || 1e-9;
 
   // Spend-anomaly detection: flag the latest day if its request volume is a
   // statistical outlier vs the trailing mean (z-score >= 2 and >25% above).
@@ -142,9 +142,9 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
 
   // Projection: today's avg/query (mostly frontier) vs the same traffic once the
   // routine frontier work is routed down to large OSS.
-  const routedPerQ = reqs ? Math.max(0, spend - (dr.frontierSpendUsd - dr.ifLargeUsd)) / reqs : 0;
-  const roi = { monthly: { frontier: avg * vol, routed: routedPerQ * vol }, savedYr: (avg - routedPerQ) * vol * 12 };
-  const proj = { day: (routedPerQ * vol) / DAYS_PER_MONTH, week: ((routedPerQ * vol) / DAYS_PER_MONTH) * 7, month: routedPerQ * vol, year: routedPerQ * vol * 12 };
+  const routedPerQ = spend === null ? null : reqs ? Math.max(0, spend - (dr.frontierSpendUsd - dr.ifLargeUsd)) / reqs : 0;
+  const roi = avg === null || routedPerQ === null ? null : { monthly: { frontier: avg * vol, routed: routedPerQ * vol }, savedYr: (avg - routedPerQ) * vol * 12 };
+  const proj = routedPerQ === null ? null : { day: (routedPerQ * vol) / DAYS_PER_MONTH, week: ((routedPerQ * vol) / DAYS_PER_MONTH) * 7, month: routedPerQ * vol, year: routedPerQ * vol * 12 };
 
   return (
     <div className="flex flex-col gap-[22px] text-white">
@@ -168,13 +168,13 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
         <div className="grid grid-cols-4 gap-3 max-[720px]:grid-cols-2">
           <Kpi label="Total spend" value={usd(spend)} accent="#FF6A54" />
           <Kpi label="Requests" value={reqs.toLocaleString()} />
-          <Kpi label="Avg cost / query" value={perQ(avg)} />
+          <Kpi label="Avg cost / query" value={avg === null ? "Unpriced" : perQ(avg)} />
           <Kpi label="Potential savings" value={usd(potentialSaved)} sub={`route Complex → smaller (−${dr.savedLargePct}%)`} accent="#4FD79E" />
         </div>
       </section>
 
       {/* Counterfactual: this real traffic replayed through the router */}
-      <Counterfactual cf={data.counterfactual} />
+      {spend === null ? <p>Unpriced: ROI unavailable until all spend has a price.</p> : <Counterfactual cf={data.counterfactual} />}
 
       {/* Coding-agent cost tracker - real per-harness + per-developer spend */}
       <CodingAgents days={rangeDays} />
@@ -195,7 +195,7 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
                     <span className="num flex items-center gap-1.5 font-medium text-white/85"><span className="h-2 w-2 rounded-full" style={{ background: TIER_META[m.tier].hex }} />{m.model}</span>
                     <span className="num text-white/70">{usd(m.cost)} · {num0(m.count)}×</span>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${(m.cost / maxModelCost) * 100}%`, background: TIER_META[m.tier].hex }} /></div>
+                  <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${((m.cost ?? 0) / maxModelCost) * 100}%`, background: TIER_META[m.tier].hex }} /></div>
                   {(m.p50LatencyMs || m.avgLatencyMs) ? (
                     <div className="num mt-1 flex items-center gap-3 text-[10px] text-white/40">
                       <span>p50 {formatLatency(m.p50LatencyMs || m.avgLatencyMs)}</span>
@@ -243,8 +243,8 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
               <div className="flex flex-col gap-2.5">
                 {cbRows.slice(0, 6).map((g) => (
                   <div key={g.key}>
-                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{g.key}</span><span className="num text-white/70">{usd(g.cost)} · {Math.round((g.cost / totalGroupCost) * 100)}% · {num0(g.count)}×</span></div>
-                    <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-[#7FB6F2]" style={{ width: `${(g.cost / maxGroupCost) * 100}%` }} /></div>
+                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{g.key}</span><span className="num text-white/70">{usd(g.cost)} · {g.cost === null ? "Unpriced" : Math.round(g.cost / totalGroupCost * 100) + "%"} · {num0(g.count)}×</span></div>
+                    <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-[#7FB6F2]" style={{ width: `${((g.cost ?? 0) / maxGroupCost) * 100}%` }} /></div>
                   </div>
                 ))}
               </div>
@@ -254,8 +254,8 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
               <div className="flex flex-col gap-2.5">
                 {data.byUser.slice(0, 6).map((u) => (
                   <div key={u.user}>
-                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{u.user}</span><span className="num text-white/70">{usd(u.cost)} · {num0(u.count)}×</span></div>
-                    <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-[#B487D0]" style={{ width: `${(u.cost / maxUserCost) * 100}%` }} /></div>
+                    <div className="mb-1 flex items-center justify-between text-[12px]"><span className="num font-medium text-white/85">{u.user}</span><span className="num text-white/70">{usd(u.cost)} · {u.costSource ?? "estimated"} · {num0(u.count)}×</span></div>
+                    <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-[#B487D0]" style={{ width: `${((u.cost ?? 0) / maxUserCost) * 100}%` }} /></div>
                   </div>
                 ))}
               </div>
@@ -293,9 +293,10 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
             <div className={SECTION}>Cost projection</div>
             <button onClick={() => setProjOpen((v) => !v)} className="ml-auto rounded-pill bg-white/10 px-3 py-1 text-[11px] font-semibold text-white/75 ring-1 ring-white/10 transition hover:bg-white/15 hover:text-white">{projOpen ? 'Minimize ▲' : 'Expand ▼'}</button>
           </div>
+          {spend === null && <p>Unpriced: cost projection unavailable.</p>}
           {!projOpen && <p className="text-[12.5px] leading-[1.5] text-white/50">Scale today's real per-query cost to your traffic and see the routed-down projection. <button onClick={() => setProjOpen(true)} className="font-semibold text-[#7FB6F2] hover:underline">Expand</button>.</p>}
-          {projOpen && (<>
-            <p className="mb-4 max-w-[70ch] text-[12.5px] leading-[1.5] text-white/55">At today's measured <span className="num text-white/80">{perQ(avg)}</span> / query, scaled across your traffic - versus the same traffic with routine top-tier work routed down to smaller models.</p>
+          {projOpen && roi && proj && avg !== null && (<>
+            <p className="mb-4 max-w-[70ch] text-[12.5px] leading-[1.5] text-white/55">At today's measured <span className="num text-white/80">{avg === null ? "Unpriced" : perQ(avg)}</span> / query, scaled across your traffic - versus the same traffic with routine top-tier work routed down to smaller models.</p>
             <div className="grid grid-cols-2 gap-4 max-[520px]:grid-cols-1">
               <VizSlider label="Monthly active users" value={users} min={100} max={200000} step={100} onChange={setUsers} accent="accent-[#B487D0]" />
               <VizSlider label="Queries / user / month" value={perUserQ} min={1} max={2000} step={1} onChange={setPerUserQ} accent="accent-lava" />
@@ -344,7 +345,7 @@ function RealCost({ data, rangeDays, setRangeDays }: { data: CostOverview; range
             </table>
           </div>
         )}
-        <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">Usage live from <span className="text-white/55">system.ai_gateway.usage</span> via the app's service principal. Cost source: <span className="text-white/55">{data.costSource ?? 'system.billing'}</span>.</p>
+        <p className="num mt-4 text-[10.5px] leading-[1.5] text-white/40">Usage live from <span className="text-white/55">system.ai_gateway.usage</span> via the app's service principal. {data.totals.unpriced && <span>Unpriced models: totals incomplete. </span>}Cost source: <span className="text-white/55">{data.costSource ?? 'system.billing'}</span>.</p>
       </section>
     </div>
   );
@@ -949,8 +950,8 @@ function CodingAgents({ days }: { days: number }) {
   const t = data?.totals;
   const harnesses = data?.byHarness ?? [];
   const devs = data?.byDeveloper ?? [];
-  const maxH = Math.max(...harnesses.map((h) => h.costUsd), 1e-9);
-  const maxD = Math.max(...devs.map((d) => d.costUsd), 1e-9);
+  const maxH = Math.max(...harnesses.map((h) => h.costUsd ?? 0), 1e-9);
+  const maxD = Math.max(...devs.map((d) => d.costUsd ?? 0), 1e-9);
   const hexOf = (h: { harness: string; coding: boolean }) => HARNESS_HEX[h.harness] ?? (h.coding ? '#E3B876' : '#5B6472');
 
   return (
@@ -974,7 +975,7 @@ function CodingAgents({ days }: { days: number }) {
           <>
             {t && (
               <div className="grid grid-cols-4 gap-3 max-[720px]:grid-cols-2">
-                <Kpi label="Coding-agent spend" value={usd(t.codingCostUsd)} sub={`${formatPercent1(t.codingSharePct)} of all gateway spend`} accent="#D97757" />
+                <Kpi label="Coding-agent spend" value={usd(t.codingCostUsd)} sub={`${(t.codingSharePct === null ? "Unpriced" : formatPercent1(t.codingSharePct))} of all gateway spend`} accent="#D97757" />
                 <Kpi label="Coding-agent requests" value={num0(t.codingRequests)} />
                 <Kpi label="Developers" value={t.codingDevelopers.toLocaleString()} sub="using coding agents" />
                 <Kpi label="All gateway spend" value={usd(t.costUsd)} sub={`${num0(t.requests)} requests`} />
@@ -995,7 +996,7 @@ function CodingAgents({ days }: { days: number }) {
                         </span>
                         <span className="num text-white/70">{usd(h.costUsd)} · {num0(h.requests)}×</span>
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${(h.costUsd / maxH) * 100}%`, background: hexOf(h) }} /></div>
+                      <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${((h.costUsd ?? 0) / maxH) * 100}%`, background: hexOf(h) }} /></div>
                     </div>
                   ))}
                 </div>
@@ -1013,7 +1014,7 @@ function CodingAgents({ days }: { days: number }) {
                           <span className="num font-medium text-white/85">{d.user} <span className="text-white/40">· {d.harness}</span></span>
                           <span className="num text-white/70">{usd(d.costUsd)} · {num0(d.requests)}×</span>
                         </div>
-                        <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${(d.costUsd / maxD) * 100}%`, background: HARNESS_HEX[d.harness] ?? '#E3B876' }} /></div>
+                        <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${((d.costUsd ?? 0) / maxD) * 100}%`, background: HARNESS_HEX[d.harness] ?? '#E3B876' }} /></div>
                       </div>
                     ))}
                     {data?.byDeveloperTruncated && (

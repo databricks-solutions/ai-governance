@@ -477,7 +477,8 @@ def _run_chat(m: Model, convo: list[dict], max_tokens: int, temperature: float |
         finish = choice.get("finish_reason")
         usage = data.get("usage") or {}
         if r == 0:
-            in_tok = usage.get("prompt_tokens") or 0  # real input, counted once
+            logical_input_tokens = usage.get("prompt_tokens") or 0
+        in_tok += usage.get("prompt_tokens") or 0
         out_tok += usage.get("completion_tokens") or 0
         if part:
             parts.append(part)
@@ -495,6 +496,8 @@ def _run_chat(m: Model, convo: list[dict], max_tokens: int, temperature: float |
     return {
         "answer": answer,
         "input_tokens": in_tok,
+        "logical_input_tokens": logical_input_tokens,
+        "finish_reason": finish,
         "output_tokens": out_tok,
         "latency_ms": latency,
         "cost_usd": m.cost_usd(in_tok, out_tok),

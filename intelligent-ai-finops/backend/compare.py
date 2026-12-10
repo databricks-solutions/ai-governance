@@ -22,6 +22,7 @@ from collections.abc import Iterator
 
 from . import judge as judge_module
 from . import models, routing
+from .appconfig import load_config
 
 # A fixed, honest-sounding answer for demo mode. Live mode streams the real one.
 _SAMPLE = (
@@ -227,11 +228,20 @@ def stream_lane(model_id: str, prompt: str, demo: bool = True,
         if errored:
             judge, judge_reason = 0.0, ""
         else:
-            judge, judge_reason = judge_module.score_and_reason(prompt, answer, judge_model)
+            try:
+                if load_config()["judgeEnabled"]:
+                    judge, judge_reason = judge_module.score_and_reason(prompt, answer, judge_model)
+                else:
+                    judge, judge_reason = None, "Judge disabled"
+            except Exception:  # noqa: BLE001 - judge failure must not break SSE
+                judge, judge_reason = None, "Judge unavailable"
 
+
+    if not load_config()["judgeEnabled"]:
+        judge, judge_reason = None, "Judge disabled"
     yield _sse({
         "type": "done", "answer": answer, "costUsd": final_cost, "latencyMs": latency,
-        "judgeScore": judge, "judgeReason": judge_reason,
+        "judgeScore": judge, "judgeReason": judge_reason, "judgeAvailable": judge is not None,
         "inputTokens": in_tok, "outputTokens": out_tok,
         "totalTokens": in_tok + out_tok,
         "context": _context(m, prompt, in_tok, out_tok),

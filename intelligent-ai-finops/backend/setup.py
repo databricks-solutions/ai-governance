@@ -46,10 +46,15 @@ def discover() -> dict:
 
 def readiness() -> dict:
     """Green/red checklist for a customer standing V2 up in their workspace."""
-    from . import costcache, lakebase, semcache
+    from . import costcache, lakebase, proxy, semcache
     from . import models as reg
     cfg = load_config()
     checks: list[dict] = []
+    warning = costcache.budget_source_warning(proxy._saved_policy(), cfg)
+    checks.append({"id": "budget_source", "label": "Fail-closed budget spend source configured",
+                   "ok": warning is None, "optional": not bool(warning),
+                   "detail": warning or "Budget source configuration does not block routing",
+                   "fix": "Configure a spend source or explicitly choose fail-open."})
 
     # Warehouse + system tables, derived from the cached overview (no cold scan).
     ov = costcache.overview(30)
