@@ -32,7 +32,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP_NAME="intelligent-ai-finops-v2"
 BUNDLE_RESOURCE="intelligent_ai_finops_v2"
 
 PROFILE=""; TARGET="prod"; BUILD=1
@@ -70,20 +69,21 @@ fi
 
 echo "==> Intelligent AI FinOps deploy  (profile=$PROFILE, target=$TARGET)"
 
-if [[ "$BUILD" -eq 1 ]]; then
-  echo "==> [1/3] Building the frontend (npm ci && npm run build)"
-  npm ci
-  npm run build
-else
-  echo "==> [1/3] Skipping build (--no-build); reusing ./dist"
-  [[ -d dist ]] || { echo "ERROR: --no-build set but ./dist is missing. Run once without --no-build." >&2; exit 1; }
+# The bundle owns the frontend build; --no-build explicitly reuses existing output.
+if [[ "$BUILD" -eq 0 ]]; then
+  [[ -s dist/index.html ]] || { echo "ERROR: ./dist/index.html is missing." >&2; exit 1; }
+  export FINOPS_SKIP_FRONTEND_BUILD=1
 fi
 
+# Resolve the same name and variables used by deployment, including dev overrides.
+APP_NAME=$(databricks bundle validate -t "$TARGET" --profile "$PROFILE" "${PASS[@]}" -o json \
+  | python3 -c "import sys,json;print(json.load(sys.stdin)['resources']['apps']['intelligent_ai_finops_v2']['name'])")
+echo "==> [1/3] Frontend build owned by the bundle"
 echo "==> [2/3] Deploying the bundle"
 databricks bundle deploy -t "$TARGET" --profile "$PROFILE" "${PASS[@]}"
 
 echo "==> [3/3] Starting the app"
-databricks bundle run "$BUNDLE_RESOURCE" -t "$TARGET" --profile "$PROFILE"
+databricks bundle run "$BUNDLE_RESOURCE" -t "$TARGET" --profile "$PROFILE" "${PASS[@]}"
 
 # ---- discover the app URL + its service principal -------------------------
 INFO=$(databricks apps get "$APP_NAME" --profile "$PROFILE" -o json 2>/dev/null || echo '{}')
@@ -128,13 +128,26 @@ if [[ "$DO_CHECK" -eq 1 && -n "$APP_URL" ]]; then
 fi
 
 # ---- optional live smoke test ---------------------------------------------
-if [[ "$DO_SMOKE" -eq 1 && -n "$APP_URL" ]]; then
+if [[ "$DO_SMOKE" -eq 1 ]]; then
+  [[ -n "$APP_URL" ]] || { echo "ERROR: smoke test requires an app URL." >&2; exit 1; }
   echo "==> [smoke] finops-auto test call"
   TOK=${TOK:-$(_token)}
-  curl -sS "$APP_URL/v1/chat/completions" -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
+  curl -sS --fail-with-body --write-out '\n%{http_code}' "$APP_URL/v1/chat/completions" -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
     -d '{"model":"finops-auto","messages":[{"role":"user","content":"Design an optimal Spark SQL plan for a 50TB skewed join."}]}' \
-    | python3 -c "import sys,json;d=json.load(sys.stdin);f=d.get('x_finops',{});print('    routed:',d.get('model'),'| cost:',f.get('costUsd'),'| saved%:',f.get('savingsPct'))" \
-    || echo "    (smoke call failed - approve the consent above, then retry)"
+    | python3 -c '
+import json
+import sys
+
+body, status = sys.stdin.read().rsplit("\n", 1)
+if not 200 <= int(status) < 300:
+    raise SystemExit("Smoke HTTP status: " + status)
+response = json.loads(body)
+if not isinstance(response.get("choices"), list) or not response["choices"]:
+    raise SystemExit("Smoke response has no completion choices")
+receipt = response.get("x_finops", {})
+print("    routed:", response.get("model"), "| cost:", receipt.get("costUsd"),
+      "| saved%:", receipt.get("savingsPct"))
+'
 fi
 
 echo "==> Done."

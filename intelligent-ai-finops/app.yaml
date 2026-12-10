@@ -5,7 +5,7 @@
 # NOTE: When deployed via the Asset Bundle (databricks.yml), the app's env is set
 # by that bundle's variable-driven `config.env` block, which OVERRIDES the values
 # here. These are the generic defaults for a manual/standalone deploy; nothing
-# workspace-specific is hardcoded. See V2_SETUP.md for what each one does.
+# workspace-specific is hardcoded. See docs/setup.md for what each one does.
 command: ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 env:
@@ -25,7 +25,7 @@ env:
     value: "system_tables"
   # ---- Workspace-specific: blank = degrade gracefully; set for your workspace ----
   # Serverless SQL warehouse the app service principal queries (Cost / coding-agents
-  # / reliability / tools tabs). Blank → those tabs fall back to demo. See V2_SETUP.md.
+  # / reliability / tools tabs). Blank → those tabs fall back to demo. See docs/setup.md.
   - name: FINOPS_WAREHOUSE_ID
     value: "unset"
   # Embedding endpoint for the semantic cache (any workspace has this by default).
@@ -34,7 +34,7 @@ env:
   # Autoscaling Lakebase (Postgres + pgvector) durable cache for the cost overview
   # AND the semantic cache. Blank → in-process cache (still snappy, but not durable
   # across restarts/replicas). LAKEBASE_ENDPOINT is the autoscaling endpoint path
-  # (projects/<p>/branches/<b>/endpoints/<e>); setup + SP role in V2_SETUP.md.
+  # (projects/<p>/branches/<b>/endpoints/<e>); setup + SP role in docs/setup.md.
   - name: LAKEBASE_ENDPOINT
     value: "unset"
   - name: LAKEBASE_HOST

@@ -96,22 +96,22 @@ Also editable, no code changes:
 
 ### Run locally
 ```bash
-git clone <this repo> && cd intelligent-ai-finops-v2
+git clone <this repo> ai-governance && cd ai-governance/intelligent-ai-finops
 cp .env.example .env             # set DATABRICKS_CONFIG_PROFILE for live mode
 
 # frontend
-npm install
+npm ci
 npm run build                    # produces ./dist
 
 # backend (serves ./dist + /api)
-uv venv .venv && . .venv/bin/activate
+uv venv --python 3.12 .venv && . .venv/bin/activate
 uv pip install -r requirements.txt
-uvicorn backend.main:app --port 8000
+uvicorn backend.main:app --port 8000 --env-file .env
 # open http://localhost:8000
 ```
-For hot-reload frontend dev: `npm run dev` (Vite on :5173, proxies `/api` to :8000).
+For hot-reload frontend dev: `npm run dev` (Vite on :5173, proxies `/api` and `/v1` to :8000).
 
-### Deploy to your workspace (one step)
+### Optional deployment helper
 ```bash
 ./deploy.sh --profile <your-profile>                       # build + deploy + run + print URL
 ./deploy.sh --profile <your-profile> --var demo_mode=true  # zero-setup offline demo
@@ -132,21 +132,24 @@ on the embedding endpoint (best-effort), runs `/api/setup/readiness`, and posts 
 `finops-auto` test call. The one step it can't script is the first-login OAuth consent
 (`model-serving` + `sql`) - it prints the app URL so you approve it in the browser.
 
-### Deploy to your workspace (Asset Bundle, the steps deploy.sh runs)
+### Deploy to your workspace (Asset Bundle)
 ```bash
-npm install && npm run build     # dist must exist before deploy
-
 # 1. put your workspace values in the `prod` target of databricks.yml
 #    (warehouse_id, dbu_to_usd, and optionally lakebase_endpoint/host/db / tools_*)
 # 2. deploy + run
 databricks bundle deploy -t prod --profile <your-profile>
 databricks bundle run  intelligent_ai_finops_v2 -t prod --profile <your-profile>
 ```
-That is the whole deploy: `bundle deploy` uploads the built `dist/` (index.html and
+`bundle deploy` runs `npm ci && npm run build`, fails if `dist/index.html` is missing,
+and uploads `dist/` (index.html and
 assets together) plus the backend, and `bundle run` starts the app and installs the
 Python dependencies from `requirements.txt`. The target workspace comes from `--profile`.
-Then apply the grants in [V2_SETUP.md](V2_SETUP.md) and open `/api/setup/readiness` to
+Then apply the grants in [setup.md](docs/setup.md) and open `/api/setup/readiness` to
 confirm every check is green.
+
+Development uses `-t dev` and a per-user app name. Override `app_name` with
+`--var app_name=finops-your-name` if the default exceeds 30 characters or collides;
+use lowercase letters, digits, and hyphens. Production keeps `intelligent-ai-finops-v2`.
 
 ### Deploy manually (without a bundle)
 ```bash
@@ -226,3 +229,10 @@ In the manual path, `app.yaml` supplies the env, so set your values there (the b
 - **Out of scope by design:** end-user auth beyond the Databricks Apps identity, and
   contract-accurate billed dollars (use `system.billing.usage` join if you need billed $;
   the query shape is unchanged).
+
+## Related sections
+
+- [Coding agents](../accelerators/coding-agents/) — agent usage tracking and rate limits.
+- [External providers](../accelerators/external-providers/) — traffic routing and fallbacks.
+- [Policies and guardrails](../accelerators/policies-and-guardrails/) — governance controls.
+- [AI Governance Workshop](../workshop_app/) — guided Choice, Cost, and Control lessons.
