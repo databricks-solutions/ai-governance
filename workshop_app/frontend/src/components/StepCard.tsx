@@ -7,6 +7,7 @@ import McpDiagram from "@/components/McpDiagram";
 import Markdown from "@/components/Markdown";
 import ResultDetail from "@/components/ResultDetail";
 import OutcomeControls from "@/components/OutcomeControls";
+import EvidenceNotes from "@/components/EvidenceNotes";
 
 type Saved = ProgressMap[string] | null;
 
@@ -211,6 +212,9 @@ export default function StepCard({
               <span className="font-semibold text-navy">Run in:</span> {step.where}
             </p>
           )}
+          {step.duration_minutes && <p className="mb-3 text-xs text-muted">Allow about {step.duration_minutes} minutes{step.stage === "extension" ? " (optional extension)" : ""}.</p>}
+
+          <EvidenceNotes stepId={step.id} pillarId={pillarId} notes={saved?.notes} onChange={onProgressChange} />
 
           {/* Actions row: manual deep-link, Try-It, Verify */}
           <div className="flex flex-wrap items-center gap-2">
@@ -287,6 +291,7 @@ export default function StepCard({
                   {result.api_note && <span className="italic">{result.api_note}</span>}
                 </div>
               )}
+              {result.check_kind && <p className="mt-2 text-xs text-muted">Check type: {result.check_kind}. Confirm the activity outcome separately.</p>}
               {result.detail && Object.keys(result.detail).length > 0 && (
                 <ResultDetail detail={result.detail} />
               )}

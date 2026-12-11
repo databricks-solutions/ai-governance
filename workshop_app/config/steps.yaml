@@ -13,36 +13,47 @@
 #   verify   : optional follow-up check that proves it worked
 #   manual   : optional UI-only step the customer does in the workspace (with a deep link)
 #
-# Target: ~2 hours, 15 core steps (Control 5 / Choice 5 / Cost 5). The workshop is the bridge
+# Target: 120 minutes total; readiness + 11 core activities + optional extensions. The workshop is the bridge
 # from demo to POC: turn Unity Gateway on and clear the setup paper cuts. It does not reach prod.
 # `test` values map to backend handlers; `null`/absent means the step is guided-only.
 
 intro:
-  title: What this workshop covers
+  title: Start here
   body: |
-    About **two hours hands-on**, plus a short slide intro. Stand up a governed AI control plane
-    on **your own workspace**, every step live.
+    Plan for **120 minutes total**, including the introduction, activities, and results review.
+    Complete setup before starting the clock. You can follow this workshop on your own.
 
     - **Control** - create one governed model service, then attach the policies, guardrails, and
-      rate limits everything else inherits. Start here.
-    - **Choice** - put any model, tool, or agent behind one Unity Catalog name. Flag endpoints
-      still on the legacy (v1/v2) path for migration.
-    - **Cost** - see spend, project routing savings, set budgets, and attribute spend by team
-      and task.
+      controls on that service. Start here.
+    - **Choice** - call the governed model name, review access, and inspect recent traffic.
+    - **Cost** - review available spend, configured rate limits, a prepared budget when in scope,
+      and usage attribution.
 
     This workshop is the bridge from demo to POC: turn Unity Gateway on and clear the setup paper
     cuts. The workshop identifies potential blockers to putting Unity Gateway into production at
     your organization.
 
     Each step shows a one-line outcome, a **Try It** that runs live, and a **Verify** check,
-    tagged **mandatory**, **recommended**, or **optional**, with where to run it. Progress saves
-    automatically. New here? Start with **Prerequisites**: an account admin runs two `system`
-    grants before the session.
+    tagged **mandatory**, **recommended**, or **optional**, with where to run it. The app attempts to save progress to your workshop volume. Export results before leaving. Start with **Prerequisites** to arrange feature access and reporting grants before the session.
 
-    The Databricks team can help evaluate focuses for the workshop using the
+    **Running this on your own?** Follow the
+    [customer walkthrough](https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/START_HERE.md)
+    for preparation, setup, expected results, and troubleshooting.
+
+    1. Open **Prerequisites** and finish the setup checklist.
+    2. Run **Check readiness** below to confirm your workspace and SQL connection.
+    3. Return to **Control**, then follow **Choice** and **Cost**. Open each step, read its instructions, run its action, and review the result.
+    4. Select **Done** after confirming the outcome. Use **N/A** for work outside your scope. Use **Add to POC** for follow-up work; POC means proof of concept.
+    5. Open **Outcomes**, review your notes, and download the POC document and outcomes file.
+    6. Choose an accelerator for a separate follow-up task. Read its prerequisites before starting.
+
+    A passing check can confirm configuration without proving enforcement. Read its details
+    before marking the outcome Done. Everyone using this app shares the same progress record.
+    Download your outcomes before leaving, then reopen this app to resume.
+
+    Use the
     [AI governance maturity assessment](https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/docs/AI_Governance_Maturity_Assessment.xlsx)
-    (a static copy in this repo) and the
-    [AI Governance field portal](http://go/aigovernance) (Databricks internal link).
+    to identify your priorities before starting.
 
   # Step-by-step deploy guide shown on the Walkthrough. Structured (not one markdown blob) so
   # each step renders as a numbered "do this / ensure this" card. `do` and `ensure` accept
@@ -51,37 +62,37 @@ intro:
     title: Deploy this workshop in your own workspace
     intro: >-
       You run this in your own Databricks workspace to try the capabilities first-hand. It is a
-      standard Databricks Asset Bundle. No scripts, about ten minutes end to end.
+      standard Databricks Asset Bundle. Allow extra time for your first deployment; setup happens before the core session.
     steps:
       - do: >-
           **Install the Databricks CLI and log in.** This creates a named profile you reuse in
           the commands below.
         cmd: |
-          databricks auth login --host https://<your-workspace>.cloud.databricks.com
+          databricks auth login --host <workspace-url> --profile <profile>
         ensure: "`databricks current-user me -p <profile>` prints your username."
       - do: "**Get the code and open the app folder.**"
         cmd: |
           git clone https://github.com/databricks-solutions/ai-governance
           cd ai-governance/workshop_app
       - do: >-
-          **Choose a catalog and a SQL warehouse.** The app deploys into a catalog you already
+          **Choose a catalog, a new schema name, an app name, and a SQL warehouse.** The app deploys into a catalog you already
           have and runs every live check through the warehouse.
         cmd: |
           databricks warehouses list -p <profile>
         ensure: >-
-          The catalog already exists (the app creates only its own schema inside it) and the
-          warehouse is running. A serverless warehouse starts fastest.
+          Use a unique app name of at most 30 lowercase letters, digits, or hyphens. Keep all values identical on deploy and run. The catalog already exists and the
+          warehouse is running. Confirm the app can use that warehouse.
       - do: >-
           **Deploy the bundle.** This builds the UI and creates the schema, the progress volume,
           and the app. It grants the app's own service principal on them in one pass.
         cmd: |
-          databricks bundle deploy -t dev -p <profile> --var="warehouse_id=<id>" --var="catalog=<catalog>"
+          databricks bundle deploy -t dev -p <profile> --var="warehouse_id=<id>" --var="catalog=<catalog>" --var="schema=<workshop-schema>" --var="app_name=<workshop-app>"
         ensure: "It finishes with `Deployment complete!` and no errors."
       - do: >-
           **Start the app.** A deploy alone does not start app compute, so this second command
           is required.
         cmd: |
-          databricks bundle run ai_governance_workshop_app -t dev -p <profile> --var="warehouse_id=<id>" --var="catalog=<catalog>"
+          databricks bundle run ai_governance_workshop_app -t dev -p <profile> --var="warehouse_id=<id>" --var="catalog=<catalog>" --var="schema=<workshop-schema>" --var="app_name=<workshop-app>"
         ensure: >-
           Open the URL it prints. Check `GET /api/health` returns
           `{"status":"ok","config_problems":[]}`. If it lists a problem, that is what still needs
@@ -95,28 +106,36 @@ intro:
 pillars:
   - id: control
     title: Control
-    tagline: Create the governed model service, then the policies, guardrails, and audit that attach to it.
+    tagline: Create one model service, review access, test a guardrail, and inspect audit evidence.
     steps:
       - id: control_model_service
+        duration_minutes: 15
+        stage: core
         title: "Control: Create the governed model service"
         tier: mandatory
         where: AI Gateway UI
-        outcome: "Stand up a governed model service (catalog.schema.service): the attach point for rate limits, guardrails, policies, and an inference table that logs every payload."
+        outcome: "Create one model service for the workshop. A model service gives a model a governed Unity Catalog name."
         concept: |
-          Every control in this workshop attaches to a **governed model service**: a Unity
-          Catalog securable (`catalog.schema.service`), not a legacy serving endpoint. Create it
-          first, early in the day, because the later steps read it.
+          **Goal**
+          Create one model service for the workshop. A model service gives a model a governed Unity Catalog name.
 
-          It puts a control layer in front of a base model: a fallback for resilience, an
-          inference table that logs every payload, usage tracking, and the attach point for rate
-          limits (Cost) and guardrails (below).
+          **Before you start**
+          Finish Check readiness. Have USE CATALOG, USE SCHEMA, CREATE SERVICE on the workshop schema and EXECUTE on the configured destination model. Logging setup also needs CREATE TABLE for the responsible identity.
 
-          - **Try It** checks whether the model service exists. If not, it hands you the config to
-            create it in the AI Gateway UI.
-          - **Verify** confirms it is present with its rate-limit and inference-table config.
+          **Steps**
+          1. Select **Create / verify governed model service** to see the expected service name and base model.
+          2. Open **Unity Gateway → Models → Add custom model** in your Databricks workspace. Enter the name, catalog, schema, and model destination shown by the check, then select **Create**. You can also use **Catalog Explorer → your schema → Create → Service → Model service**.
+          3. Choose the workshop inference-table destination if payload logging is available. Usage reporting will read the service traffic later. An inference table stores request and response data.
+          4. Save, wait for the service to become ready, return here, and run both checks.
 
-          The app never creates the service unattended on a customer workspace. You create it in
-          the UI.
+          **Expected result / Check your work**
+          The service exists at the expected catalog.schema.service name. The verification reports whether rate-limit and inference-table settings exist; these flags do not establish that either control works.
+
+          **If it does not work**
+          If creation is unavailable, ask the workspace administrator to confirm feature access and CREATE SERVICE permission. If the base model is missing, choose an available model in config/workshop.yaml and redeploy. Keep the returned error in your notes.
+
+          **Next step**
+          Record the service name and any missing logging setup. Continue to the access review.
         action:
           label: Create / verify governed model service
           test: create_governed_endpoint
@@ -125,41 +144,67 @@ pillars:
           test: verify_governed_endpoint
 
       - id: control_endpoint_acl
+        duration_minutes: 6
+        stage: core
         title: "Control: Review who can call the model service"
         tier: recommended
         where: this app
-        outcome: "Review the Unity Catalog grants on the governed model service and spot over-broad or shadow-service grants."
+        outcome: "Review who can call or change the workshop model service."
         depends_on: [control_model_service]
         concept: |
-          On the Unity Gateway plane, "who may call this model?" is a UC grant on the model-service
-          securable. Read two privileges carefully:
+          **Goal**
+          Review who can call or change the workshop model service.
 
-          - **`EXECUTE`** is the right to call the service. A broad group (for example
-            `account users`) holding it means everyone can call the service.
-          - **`MANAGE`** is the shadow-service risk. It lets someone reconfigure the model or strip
-            its guardrails. Keep it with platform admins only.
+          **Before you start**
+          Create the workshop model service. The app identity needs permission to read its grants.
 
-          **Try It** reads the grants on the model-service securable and flags a broad group holding
-          EXECUTE or MANAGE. It is read-only.
+          **Steps**
+          1. Select **Show the model-service grants**.
+          2. Review EXECUTE, the permission to call the service, and MANAGE, the permission to change it.
+          3. Record any broad group or unexpected principal. Ask the service owner to review changes before altering grants.
+
+          **Expected result / Check your work**
+          A list of grants for the configured service. This reads configuration; it does not test access as each listed user.
+
+          **If it does not work**
+          If the app cannot read grants, have the service owner open the service in Catalog Explorer and record its Permissions view. Do not grant broad management rights just to complete a check.
+
+          **Next step**
+          Record the review and continue to the guardrail activity.
         action:
           label: Show the model-service grants
           test: endpoint_acl
 
       - id: control_guardrails
+        duration_minutes: 10
+        stage: core
         title: "Control: Prove a guardrail blocks a prompt"
         tier: mandatory
         where: AI Gateway UI
-        outcome: "Screen inputs and outputs for PII and unsafe content, and prove a blocked prompt is actually stopped."
+        outcome: "Send a synthetic prompt and confirm a guardrail blocks it."
         depends_on: [control_model_service]
         concept: |
-          Guardrails screen inputs and outputs for PII, unsafe content, and blocked keywords. Set
-          PII and safety filters in the AI Gateway UI. There is no full CRUD API yet. The keyword
-          blocklist is a UC SQL function you attach as a policy.
+          **Goal**
+          Send a synthetic prompt and confirm a guardrail blocks it.
 
-          A **blocked** request is the pass condition.
+          **Before you start**
+          Create the model service. Ask its owner to configure a supported PII input filter that blocks the synthetic test prompt.
 
-          - **Try It** sends a blocked prompt. If it gets answered, the guardrail is not attached.
-          - **Verify** shows the guardrail activity from the inference table.
+          **Steps**
+          1. Open **Unity Gateway → Models → your workshop service → Policies → New policy**.
+          2. Choose the Guardrail policy type and a name such as workshop-pii-block. Scope it to your workshop service. Under Applied to, include the app service principal (or your notebook identity on that route).
+          3. Choose **Sensitive Data Detection**, select the **US SSN** classifier, choose **Deny**, select the input phase, and use **Enforce** mode. Log mode records results without blocking. Save the policy and allow a minute or two for the change.
+          4. Return here and select **Test the guardrail**. The prompt uses synthetic data shaped like a social security number.
+          5. Select **Show guardrail activity** after payload records arrive, if logging is available.
+
+          **Expected result / Check your work**
+          The call returns a guardrail block, rather than an ordinary model answer. A successful block proves this prompt on this service and identity; it does not prove every filter or invocation path.
+
+          **If it does not work**
+          If the prompt receives an answer, check the service name, input filter, and blocked keyword. If the call fails on permission or networking, fix that failure before claiming a block. Payload records can arrive later; record missing telemetry separately.
+
+          **Next step**
+          Record the blocked response and continue to the audit review. Choice will also send a permitted prompt.
         manual:
           label: Open the model service to attach guardrails
           deep_link: model_service
@@ -171,21 +216,32 @@ pillars:
           test: guardrail_activity
 
       - id: control_mcp_policy
+        duration_minutes: 25
+        stage: extension
         title: "Control: Attach a contextual MCP policy"
         tier: recommended
         where: this app
-        outcome: "Attach a contextual UC SQL service policy that allows read tools and denies write tools, running as the calling user (on-behalf-of)."
+        outcome: "Optional follow-up: create and evaluate a contextual MCP policy."
         concept: |
-          This is the contextual-policy control. MCP services expose tools to agents. A **service
-          policy** is a UC SQL function that inspects **each tool call in context** and returns
-          ALLOW or DENY: allow reads, deny writes. Identity propagates, so the tool runs as the
-          calling user, not a shared service account.
+          **Goal**
+          Optional follow-up: create and evaluate a contextual MCP policy.
 
-          - **Try It** creates the policy function.
-          - **Verify** tests a write tool (expect DENY) and a read tool (expect ALLOW).
+          **Before you start**
+          Follow the MCPs accelerator quickstart and its service-policy prerequisites.
 
-          Two details that cost debugging time: the function is `to_variant_object(...)` (there is
-          no `to_variant`), and VARIANT paths need casting (`event:context.tool.name::STRING`).
+          **Steps**
+          1. Open the **MCPs** accelerator.
+          2. Follow its numbered quickstart.
+          3. Use the live enforcement extension only when you have a suitable service, tools, and identity.
+
+          **Expected result / Check your work**
+          The quickstart states the exact evidence its checks return. A policy-function evaluation alone does not establish that a live service applied the policy.
+
+          **If it does not work**
+          Use the MCP quickstart troubleshooting section. Keep this activity outside the two hour core.
+
+          **Next step**
+          Export the selected accelerator outcomes when finished.
         action:
           label: Create the policy function
           test: create_mcp_policy
@@ -197,34 +253,67 @@ pillars:
           test: test_mcp_policy
 
       - id: control_audit
+        duration_minutes: 4
+        stage: core
         title: "Control: Scan the audit trail for leaks and denials"
         tier: recommended
         where: this app
-        outcome: "Query the audit trail for denied and failed calls and scan tool arguments for secret-shaped strings."
+        outcome: "Inspect recent denied or failed calls and scan the returned arguments for strings that resemble secrets."
         concept: |
-          `system.access.audit` records who called what and whether a policy fired.
+          **Goal**
+          Inspect recent denied or failed calls and scan the returned arguments for strings that resemble secrets.
 
-          **Try It** scans recent denied and failed calls, and looks for secret-shaped strings
-          (`sk-`, `AKIA`, `ghp_`) in the arguments. The query is in `queries/audit_scan.sql`.
+          **Before you start**
+          The app identity needs SELECT on system.access.audit. Keep the service name and approximate test time from the guardrail activity.
+
+          **Steps**
+          1. Select **Query denied calls and scan for secrets**.
+          2. Review the event times, actors, and services. Match records to your test only when their details support that link.
+          3. Record whether relevant evidence exists. Do not copy real credentials into notes or exports.
+
+          **Expected result / Check your work**
+          Recent audit records or an empty result. An unrelated denial does not prove your guardrail fired. No matching strings in this small sample does not establish that all requests contain no secrets.
+
+          **If it does not work**
+          If access fails, ask an administrator for the system.access grant. If no matching event exists, allow for ingestion lag and check the inference table separately. Record this evidence as pending rather than inventing a match.
+
+          **Next step**
+          Continue to **Choice**. Return to this check later if telemetry has not arrived.
         action:
           label: Query denied calls and scan for secrets
           test: audit_scan
 
   - id: choice
     title: Choice
-    tagline: Any model, tool, or agent behind one control plane, addressed as a UC securable.
+    tagline: Call the governed model service and review model access and recent traffic.
     steps:
       - id: choice_connect
+        duration_minutes: 10
+        stage: preparation
         title: "Choice: Connect to the workspace"
         tier: mandatory
         where: this app
-        outcome: "The app reaches your workspace and SQL warehouse and reads its config."
+        outcome: "Confirm the workspace and SQL connection before the core activities."
         concept: |
-          This app runs as a Databricks App with its own service principal. Every live step needs
-          the workspace and the SQL warehouse.
+          **Goal**
+          Confirm the workspace and SQL connection before the core activities.
 
-          - **Try It** confirms the app can reach the warehouse.
-          - **Verify** shows the workspace it is connected to.
+          **Before you start**
+          Deploy and start the app. Have your workspace URL and warehouse ID ready.
+
+          **Steps**
+          1. Select **Test connection**.
+          2. Select **Show workspace context**.
+          3. Check the workspace, catalog, schema, and warehouse match your intended workshop.
+
+          **Expected result / Check your work**
+          The SQL connection succeeds and the context identifies the intended workspace. The app normally runs as its own service principal, which is its application identity.
+
+          **If it does not work**
+          If SQL fails, ask the warehouse owner to check CAN_USE for the app identity. If the context is wrong, correct the deployment variables and deploy and start again. Do not start activities that need this connection until it succeeds.
+
+          **Next step**
+          Select Done after confirming the result, then open **Control**.
         action:
           label: Test connection
           test: connection
@@ -233,27 +322,32 @@ pillars:
           test: workspace_context
 
       - id: choice_list_endpoints
+        duration_minutes: 4
+        stage: core
         title: "Choice: Inventory endpoints and flag legacy vs model services"
         tier: mandatory
         where: this app
-        outcome: "Inventory every serving endpoint and agent, then split traffic into legacy vs Unity Gateway to expose the migration backlog."
+        outcome: "List visible serving endpoints and review which recent calls used a legacy endpoint or a model-service name."
         concept: |
-          Two views of the same surface.
+          **Goal**
+          List visible serving endpoints and review which recent calls used a legacy endpoint or a model-service name.
 
-          - **Try It** lists every serving endpoint on the workspace: foundation models, external
-            models, and custom models. This is the inventory you govern.
-          - **Verify** reads `system.ai_gateway.usage` and splits the last 30 days of traffic.
-            A legacy endpoint rides the **v1/v2** path. A model service rides the **Unity Gateway**
-            path (a UC name).
+          **Before you start**
+          Finish readiness. The traffic query needs system.ai_gateway access and existing usage records.
 
-          Any legacy traffic is a **migration backlog**. It breaks when the legacy killswitch
-          flips, so it has to move to a model service first. The query is in
-          `queries/endpoint_inventory_v1_v3.sql`.
+          **Steps**
+          1. Select **List serving endpoints**.
+          2. Select **Split recent traffic**.
+          3. Compare endpoint names with the governed service you created. Record any legacy traffic that needs a separate migration review.
 
-          For the migration path off v1/v2, see the
-          [Migration guide: moving to Unity AI Gateway](https://kb.databricks.com/unity-catalog/migration-guide-moving-to-unity-ai-gateway).
-          For the recommended rollout, see the
-          [AI Governance field portal](http://go/aigovernance) (Databricks internal link).
+          **Expected result / Check your work**
+          The list covers endpoints visible to the app identity. The usage query covers its reporting window; it is not an exhaustive agent or account inventory.
+
+          **If it does not work**
+          An empty list can mean no visible endpoints. A failed usage query can mean missing grants or feature availability. Record those cases separately; do not interpret an empty query as proof that migration is complete.
+
+          **Next step**
+          Continue to the governed-name activity. See the public migration guide for a separate migration project.
         action:
           label: List serving endpoints
           test: list_endpoints
@@ -262,114 +356,166 @@ pillars:
           test: endpoint_inventory_v1_v3
 
       - id: choice_model_services
+        duration_minutes: 10
+        stage: core
         title: "Choice: Put a model behind a governed name"
         tier: mandatory
         where: this app
-        outcome: "A model is addressed as a Unity Catalog model service (catalog.schema.service) with a stable client contract and UC-grant access."
+        outcome: "Use the service created in Control as a client target and send one permitted request."
         depends_on: [control_model_service]
         concept: |
-          Controls used to hang off a workspace serving endpoint. They now hang off a **model
-          service**: a Unity Catalog object named `catalog.schema.service`. You created one in the
-          Control tab.
+          **Goal**
+          Use the service created in Control as a client target and send one permitted request.
 
-          Two things this buys you:
+          **Before you start**
+          Create the workshop model service and confirm the app identity has EXECUTE on it.
 
-          - **A stable contract.** Swap the model or split traffic and the app keeps calling the
-            same name. Permissions become UC grants.
-          - **Access you can reason about.** A model service is closed by default. Only an identity
-            granted `EXECUTE` can call it.
+          **Steps**
+          1. Select **Show model services and the client contract**. Locate your workshop service.
+          2. Review the client contract: the chat base path is /ai-gateway/mlflow/v1 and the model value is catalog.schema.service.
+          3. Select **Send a permitted prompt**. The check sends a short workshop prompt to that exact service and tags the request for later attribution.
 
-          The client change is two things, and they move together:
+          **Expected result / Check your work**
+          A normal response from the configured governed service, plus the service name, calling identity, and request tags. Creating the service in Control and calling it here demonstrate two different parts of the same workflow.
 
-          - **Base URL** - `/serving-endpoints` becomes `/ai-gateway/mlflow/v1`.
-          - **Model selector** - the endpoint name becomes `catalog.schema.service`.
+          **If it does not work**
+          If the request gets a permission error, ask the owner to check EXECUTE and parent catalog/schema access for the app identity. If a guardrail blocks this permitted prompt, review the filter and retry with a suitable workshop prompt before marking Done.
 
-          **Try It** shows the model services and this client contract.
+          **Next step**
+          Record the response and continue to model access review.
         action:
           label: Show model services and the client contract
           test: model_services
 
+        verify:
+          label: Send a permitted prompt
+          test: governed_completion
+
       - id: choice_default_access
+        duration_minutes: 6
+        stage: core
         title: "Choice: Choose which models teams can access"
         tier: recommended
         where: this app
-        outcome: "Each team and the wider org gets model access through Unity Catalog grants, not per-developer API keys."
+        outcome: "Review which model services the current app identity can reach."
         depends_on: [choice_model_services]
         concept: |
-          A model service is closed by default. Access is a UC `EXECUTE` grant you can reason
-          about. Grant a team the models it should have. Withhold the rest.
+          **Goal**
+          Review which model services the current app identity can reach.
 
-          **Try It** reads the effective permissions for the app's own identity and reports which
-          model services it can call. It is read-only. It reports reach. It never changes a grant.
+          **Before you start**
+          Finish the governed-name activity. This inspection runs as the app identity, not every participant.
+
+          **Steps**
+          1. Select **Show which models this identity can access**.
+          2. Review the returned privileges and service names.
+          3. Record broad access for the model owner to review; keep required pilot permissions intact.
+
+          **Expected result / Check your work**
+          An access inspection for one identity. It does not change grants or demonstrate access for every team.
+
+          **If it does not work**
+          If grants are not visible, ask an owner or administrator to review Permissions on the relevant service and parent objects. Record who performed that review and which identity it covered.
+
+          **Next step**
+          Continue to **Cost**. Compare another model only in the optional extension.
         action:
           label: Show which models this identity can access
           test: default_access
 
       - id: use_open_weight_model
+        duration_minutes: 10
+        stage: extension
         title: "Choice: Run proprietary and open-weight models"
         tier: recommended
         where: this app
-        outcome: "Open-weight models (GLM, GPT-OSS, DeepSeek, Llama) and proprietary models (Claude, GPT) run through one governed control plane, with the same grants, policies, and attribution."
+        outcome: "Send a prompt to an available open-weight model through the Gateway."
         concept: |
-          Choice is not a single-vendor bet. Proprietary and open-weight models are addressed the
-          same way: a Unity Gateway model service on the `/ai-gateway` path. Both carry the same
-          UC grants, guardrails, rate limits, and request-tag attribution.
+          **Goal**
+          Send a prompt to an available open-weight model through the Gateway.
 
-          Two things this proves:
+          **Before you start**
+          Choose an available model in gateway.open_weight_model_service and confirm its access grants.
 
-          - **No lock-in.** The contract, grants, and telemetry are the same whoever trained the
-            model. You govern access to models, not one lab.
-          - **Data residency option.** An open-weight model served on your own compute keeps the
-            payload in your account.
+          **Steps**
+          1. Review the configured model name.
+          2. Run the call below.
+          3. Compare the returned model and request tags with the governed-name activity.
 
-          **Try It** calls the configured open-weight model service
-          (`gateway.open_weight_model_service` in `config/workshop.yaml`) over the Gateway. Point
-          it at whichever open-weight model service your org uses.
+          **Expected result / Check your work**
+          One successful call to the configured model. This call does not establish identical filters, residency, or permissions across models.
+
+          **If it does not work**
+          If the model is unavailable, choose a model your workspace exposes and redeploy, or leave this extension for later.
+
+          **Next step**
+          Record any differences and return to the core Cost activities.
         action:
           label: Call an open-weight model service through the Gateway
           test: use_open_weight_model
 
   - id: cost
     title: Cost
-    tagline: See spend, project routing savings, cap spend and throughput, and attribute each request.
+    tagline: Review available spend, configured limits, a prepared budget, and usage attribution.
     steps:
       - id: cost_spend_by_model
+        duration_minutes: 8
+        stage: core
         title: "Cost: Read 30-day spend by model"
         tier: mandatory
         where: this app
-        outcome: "Read 30-day AI spend in USD, by model, to see where the money goes and where routing has the most leverage."
+        outcome: "Read available 30-day model spend and identify what the report includes."
         concept: |
-          AI spend comes from two places. This step reads both.
+          **Goal**
+          Read available 30-day model spend and identify what the report includes.
 
-          - **External providers** - `system.ai_gateway.external_model_spend` reports USD directly.
-          - **Internal Databricks-hosted models** (`system.ai.*`) - these bill in DBUs, priced from
-            `system.billing.usage`. This needs the optional `system.billing` grant. Without it the
-            dollar view reads $0 on an internal-only workspace.
+          **Before you start**
+          The app needs system.ai_gateway access. Internal-model dollar reporting also needs system.billing access. A new workspace can have no prior spend.
 
-          Broken down by model, this shows which models dominate spend. Dollars are list-price
-          estimates until you apply a negotiated rate. Token counts are real.
+          **Steps**
+          1. Select **Show 30-day spend by model**.
+          2. Check whether the result includes external spend, internal DBU usage, or both. DBU means Databricks Unit.
+          3. Record the reporting window and pricing basis before using a dollar figure. These queries can include other workspaces or services visible to the query identity; they are not filtered to this workshop.
+
+          **Expected result / Check your work**
+          Available spend rows and their source. Internal amounts use the report pricing basis and may differ from your invoice or negotiated rate. Missing access or no records does not establish zero spend.
+
+          **If it does not work**
+          If internal dollars are missing, ask an administrator to check system.billing access. If records have not arrived, save the report as pending and retry later. Historical data can help explain the view, but label it with its actual dates.
+
+          **Next step**
+          Continue to rate-limit configuration.
         action:
           label: Show 30-day spend by model
           test: gateway_spend_by_model
 
       - id: cost_routing_compare
+        duration_minutes: 15
+        stage: extension
         title: "Cost: Project routing savings"
         tier: recommended
         where: this app
-        outcome: "Run prompts across models, measure the tokens each returns, and project the monthly savings from routing each request to the cheapest sufficient model."
+        outcome: "Compare measured token use across the configured model tiers and review an illustrative routing estimate."
         concept: |
-          Routing sends each request to an appropriately priced model instead of defaulting every
-          request to a frontier model.
+          **Goal**
+          Compare measured token use across the configured model tiers and review an illustrative routing estimate.
 
-          - **Try It** runs the configured prompts against the three models and multiplies
-            per-request cost by the monthly volume in `cost.routing.requests_per_month`
-            (default 10,000). It shows each model's monthly cost and the cost of routing each
-            request to the cheapest sufficient model.
-          - **Verify** shows the model panel and the per-token prices behind the estimate.
+          **Before you start**
+          Choose available routing models, representative sample prompts, request volume, and the pricing rate in cost.routing.
 
-          Smart routing (Databricks-managed) is in preview, and is for coding agents. It does not
-          route external provider models (Anthropic, OpenAI) by design. Token counts are measured.
-          Dollars depend on the DBU rate in config.
+          **Steps**
+          1. Select **Compare monthly cost across models**. This makes model calls and incurs usage.
+          2. Review the model panel and prices.
+          3. Compare measured tokens with the estimate and record its assumptions.
+
+          **Expected result / Check your work**
+          Token measurements and projected costs for these examples. The routing estimate does not establish that the cheapest model meets your quality requirements; evaluate quality separately.
+
+          **If it does not work**
+          If any tier fails, correct its model name or permissions before comparing totals. Do not report an incomplete set of model calls as measured savings.
+
+          **Next step**
+          Return to the core or keep routing evaluation as a separate follow-up.
         action:
           label: Compare monthly cost across models
           test: routing_compare
@@ -378,77 +524,104 @@ pillars:
           test: routing_panel
 
       - id: cost_rate_limits
-        title: "Cost: Enforce rate limits (QPM/TPM)"
+        duration_minutes: 10
+        stage: core
+        title: "Cost: Review rate-limit configuration"
         tier: mandatory
         where: AI Gateway UI
-        outcome: "Enforce QPM/TPM rate limits per service, user, and group, and see HTTP 429 when exceeded."
+        outcome: "Inspect throughput limits on the workshop service and record their scope."
         depends_on: [control_model_service]
         concept: |
-          Two controls, easily confused.
+          **Goal**
+          Inspect throughput limits on the workshop service and record their scope.
 
-          - **Rate limits** cap throughput. Exceeding one returns HTTP 429 at once. GA.
-          - **Budgets** cap spend. Today they reliably alert. Hard blocking is still rolling out.
+          **Before you start**
+          Create the workshop service. Its owner needs permission to configure rate limits.
 
-          Rate limits are the control that reliably holds a hard ceiling today. They attach to the
-          governed model service you created in the Control tab.
+          **Steps**
+          1. Open the model service using the link below. Review its rate-limit settings.
+          2. On this workshop-only service, set a workshop example such as 50 requests per minute for the pilot identity and record whether it covers requests or tokens per minute.
+          3. Save, return here, and select **Show configured rate limits**.
 
-          **Try It** reads the limits set on it (QPM and TPM), per service, user, and group. Set
-          limits in the AI Gateway UI so the workshop never changes throughput on a live service.
+          **Expected result / Check your work**
+          The check lists configured limits. It does not send a burst or prove HTTP 429 enforcement. Rate limits constrain throughput; they do not guarantee a fixed dollar ceiling.
+
+          **If it does not work**
+          If no limits appear, confirm you edited the same service and wait for the change to propagate before retrying. Use the Coding accelerator enforcement extension if you need a controlled HTTP 429 demonstration.
+
+          **Next step**
+          Record the identity and limit scope. Continue to budget review if you prepared a budget, otherwise record that review as follow-up.
         action:
-          label: Show enforced rate limits
+          label: Show configured rate limits
           test: rate_limits
         manual:
           label: Set a rate limit on the model service
           deep_link: model_service
 
       - id: cost_budgets
+        duration_minutes: 5
+        stage: core
         title: "Cost: Set budgets and alert thresholds"
-        tier: mandatory
+        tier: recommended
         where: Account console
-        outcome: "Set account budgets with alert thresholds and read the spend they govern, including per-team self-service visibility."
+        outcome: "Review available spend and, if prepared, record a budget threshold from the account console."
         concept: |
-          Budgets are scoped to the account and set in the account console. You created a small
-          budget in the prerequisites. Here you set its alert threshold and confirm it fires.
+          **Goal**
+          Review available spend and, if prepared, record a budget threshold from the account console.
 
-          **Alerts are GA. Hard blocking is rolling out.** Confirm on this account before you tell
-          a FinOps owner that spend is hard-capped. Pair the budget with the rate limit above: the
-          budget tells you when spend drifts, the rate limit is what stops it.
+          **Before you start**
+          Budget review needs an account administrator or a prepared screenshot/export showing the budget scope and alert threshold. Without that evidence, leave the budget review as follow-up.
 
-          Self-service: a team lead does not need admin to see their own spend. They run
-          `queries/budget_status.sql` filtered to their model or user. **Try It** runs that same
-          query for the spend the budget governs.
+          **Steps**
+          1. Select **Show available 30-day spend**.
+          2. Open the account-console budget link with the administrator and inspect the prepared budget, its filters, alert recipients, and thresholds.
+          3. Record which model/user/tag scope the budget actually covers and any evidence of alert delivery.
+
+          **Expected result / Check your work**
+          The automated check returns spend, not budget configuration or alert delivery. Manual evidence can document a prepared budget; a spend table alone cannot establish its scope or that an alert fired.
+
+          **If it does not work**
+          If no budget exists or you lack account-console access, use Add to POC and name the owner who can finish the review. Do not wait for new budget creation or alert delivery during the core.
+
+          **Next step**
+          Continue to usage attribution. Keep budget alerts and any account-specific blocking capability as separate claims.
         action:
-          label: Show 30-day spend the budget governs
+          label: Show available 30-day spend
           test: budget_status
         manual:
-          label: Set an alert threshold on the budget (account console)
+          label: Open the prepared budget (account console)
           deep_link: account_budgets
 
       - id: cost_usage
+        duration_minutes: 7
+        stage: core
         title: "Cost: Attribute usage by team and task"
         tier: recommended
         where: this app
-        outcome: "Split AI usage by team tag and by task and model, to attribute spend and see which model does each kind of work most efficiently."
+        outcome: "Group available usage by project tags and by task/model, then explain the limits of attribution."
         concept: |
-          `system.ai_gateway.usage` rolls tokens up by tag. How a request is tagged decides what
-          you can trust:
+          **Goal**
+          Group available usage by project tags and by task/model, then explain the limits of attribution.
 
-          - **Request tags** are set per request by the caller. Good for attribution. Caller-
-            controlled, so never a budget boundary.
-          - **Server-side tags** are set by the platform owner on the service. A FinOps owner can
-            trust these as a budget filter.
+          **Before you start**
+          Send the permitted prompt from Choice. The app needs system.ai_gateway access. Records can lag model calls by minutes.
 
-          - **Try It** splits usage by team tag. Request-tagged calls prove per-caller attribution.
-            Endpoint-tagged calls are the ones safe to budget on.
-          - **Verify** groups by task and model, so the lowest average-tokens row is the cheapest
-            model for that task.
+          **Steps**
+          1. Select **Query usage by team tag**.
+          2. Select **Show tokens per task, by model**.
+          3. Check the project and task tags, time range, and model names against your workshop call.
 
-          The table lags real time by minutes. An empty result right after the routing steps means
-          not ingested yet, not broken. Queries: `queries/usage_by_project.sql`,
-          `queries/usage_by_task.sql`.
+          **Expected result / Check your work**
+          Rows for the selected tags and time window, when available. Caller-supplied request tags help attribution; they are not an access or budget boundary. Fewer tokens do not by themselves prove lower cost or equal quality.
+
+          **If it does not work**
+          If no rows match, check the request tags shown by the permitted-call result and the table freshness details. Save the pending check and retry after ingestion. Avoid repeated model calls just to fill a report.
+
+          **Next step**
+          Open **Outcomes**, review each completion selection and evidence, and export your results.
         action:
           label: Query usage by team tag
           test: usage_by_project
         verify:
-          label: Show cost/tokens per task, by model
+          label: Show tokens per task, by model
           test: cost_task_usage

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for delivering the AI Governance Workshop! Please fill out this form to capture the session details and any issues encountered.
+        Record the workshop or independent practice run, actual times, evidence, and issues. Do not include credentials or sensitive customer data.
 
   - type: input
     id: customer
@@ -43,6 +43,66 @@ body:
       placeholder: "8 people - 2 platform admins, 3 engineers, 2 security, 1 business"
     validations:
       required: true
+
+  - type: dropdown
+    id: delivery_mode
+    attributes:
+      label: Delivery mode
+      options:
+        - "Solo customer run without live coaching"
+        - "Facilitated customer workshop"
+        - "Internal rehearsal"
+        - "Independent accelerator task"
+    validations:
+      required: true
+
+  - type: input
+    id: release_commit
+    attributes:
+      label: Repository commit and route
+      description: Record the commit and whether the run used the app or notebook route.
+      placeholder: "commit hash; app or notebook"
+
+  - type: textarea
+    id: actual_timing
+    attributes:
+      label: Actual timing
+      description: Record preparation separately. The core target is 120 minutes total, including introduction, transitions, questions, and exports.
+      value: |
+        Preparation/setup:
+        Introduction/readiness:
+        Control:
+        Choice:
+        Cost:
+        Outcomes/export:
+        Questions/recovery:
+        Total core minutes:
+    validations:
+      required: true
+
+  - type: textarea
+    id: unfinished_activities
+    attributes:
+      label: Unfinished activities and next actions
+      description: For each unfinished activity, record the blocker, evidence so far, owner, and next action. Include activities cut for time.
+
+  - type: textarea
+    id: independent_completion
+    attributes:
+      label: Independent completion and language feedback
+      description: Record every point where the participant needed coaching, could not find the next step, or did not understand the wording. State whether the run finished without help.
+
+  - type: textarea
+    id: accelerator_completion
+    attributes:
+      label: Tactical task completion
+      description: For each task, record the entry link, preparation, elapsed task minutes, observed evidence, help needed, and cleanup result. Target 15–30 minutes after preparation.
+
+  - type: textarea
+    id: release_evidence
+    attributes:
+      label: Results, exports, resume, and cleanup evidence
+      description: Link non-sensitive evidence. Distinguish configured settings from observed enforcement. Record export cases checked, saved-progress recovery, and resources removed or kept.
 
   - type: checkboxes
     id: pillars

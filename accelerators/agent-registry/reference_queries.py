@@ -2,110 +2,98 @@
 # MAGIC %md
 # MAGIC # Agent Registry - reference queries
 # MAGIC
-# MAGIC Standalone version of the checks the **Agent Registry** accelerator runs inside the AI
-# MAGIC Governance Workshop app, so you can reference and run them without deploying the app.
-# MAGIC Each section mirrors one in-app step and its `test`. SQL runs through `spark.sql`;
-# MAGIC everything else uses the Databricks SDK. See `README.md` for the concepts.
+# MAGIC Follow [QUICKSTART.md](QUICKSTART.md) for the small task's preparation and stopping point.
+# MAGIC These cells call the same backend check functions as the workshop app. Results can differ
+# MAGIC with configuration, permissions, identity, and data arrival time; the check implementation is shared.
+# MAGIC Use the complete repository in a Databricks Git folder. No app deployment is required.
+# MAGIC Checks run as your notebook identity. No app-user token is forwarded by this notebook.
+# MAGIC
+# MAGIC Live checks start off. Run only the sections named by your quickstart. Optional checks can
+# MAGIC send model requests; the policy-creation check needs a second explicit write gate.
+# MAGIC Do not use Run All as a substitute for the manual steps or reviewing test-resource targets.
 
 # COMMAND ----------
 
-# MAGIC %pip install --quiet --upgrade databricks-sdk
-# MAGIC %restart_python
+# MAGIC %pip install -r ../../workshop_app/requirements.txt
 
 # COMMAND ----------
 
-from databricks.sdk import WorkspaceClient
+from pathlib import Path
+import sys
 
-dbutils.widgets.text("catalog", "main", "Unity Catalog catalog")
-dbutils.widgets.text("schema", "ai_governance_workshop", "Workshop schema")
+repo = next((candidate for candidate in [Path.cwd(), *Path.cwd().parents]
+             if (candidate / "accelerators/_shared.py").is_file()
+             and (candidate / "workshop_app/config/workshop.yaml").is_file()), None)
+if repo is None:
+    raise RuntimeError("Open this notebook from its folder in the complete repository checkout.")
+shared_path = str(repo / "accelerators")
+if shared_path not in sys.path:
+    sys.path.insert(0, shared_path)
+from _shared import create_widgets, initialize
 
-CATALOG = dbutils.widgets.get("catalog")
-SCHEMA = dbutils.widgets.get("schema")
-w = WorkspaceClient()
+create_widgets(dbutils)
 
-# Endpoint-name substrings the app uses to spot "agent-like" endpoints.
-_AGENT_HINTS = ("agent", "assistant", "bot", "rag", "chain")
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Setup: fill the widgets, then run this cell
+# MAGIC Required: warehouse_id, catalog, and schema. The schema must already exist.
+# MAGIC Use the service widget for the model-service name. Set MCP/project widgets only for tasks
+# MAGIC that use them. Edit workshop_app/config/workshop.yaml if a remaining model or policy input
+# MAGIC needs to differ from its example. Rerun this setup cell after changing configuration widgets.
+# MAGIC Enable run_live_checks only after reviewing the target. allow_write_checks remains no
+# MAGIC unless you deliberately create a new policy function. Preparation makes no workspace calls.
+
+# COMMAND ----------
+
+check, results = initialize(dbutils, repo, globals().get("results", {}))
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 1 - Inventory registered agents & tools (`list_registered_assets`)
-# MAGIC An agent registry makes agents first-class Unity Catalog assets - discoverable,
-# MAGIC versioned, and owned. List the registered models (agents) and UC functions (tools) in
-# MAGIC the workshop schema.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-agents = list(w.registered_models.list(catalog_name=CATALOG, schema_name=SCHEMA))
-tools = list(w.functions.list(catalog_name=CATALOG, schema_name=SCHEMA))
-print(f"{len(agents)} registered agent(s):")
-for m in agents:
-    print("  -", m.full_name)
-print(f"\n{len(tools)} UC function(s) (tools):")
-for f in tools:
-    print("  -", f.full_name)
+result = check("list_registered_assets")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 2 - Confirm versioning & ownership (`agent_versions`)
-# MAGIC A one-off deploy is not a registered agent. Each should be a UC model with an owner and
-# MAGIC a version history, so it is reproducible and rollback-able.
+# MAGIC Inspect the exact registered model representing your agent. An unrelated versioned model does not satisfy the task.
 
 # COMMAND ----------
 
-for m in agents:
-    versions = list(w.model_versions.list(full_name=m.full_name))
-    print(f"{m.full_name}  owner={m.owner}  versions={len(versions)}")
-if not agents:
-    print("No registered agents yet - register one (MLflow → UC model), then re-run.")
+result = check("agent_versions")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 3 - Confirm traces & telemetry (`telemetry_readiness`)
-# MAGIC A registered agent should emit telemetry. Confirm the AI telemetry tables are present
-# MAGIC and receiving rows. (These `system` schemas require an account-admin grant - see the
-# MAGIC accelerator README.)
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-display(spark.sql("""
-    SELECT 'system.ai_gateway.usage' AS source, COUNT(*) AS rows_last_24h
-    FROM system.ai_gateway.usage
-    WHERE event_time > current_timestamp() - INTERVAL 1 DAY
-"""))
-
-display(spark.sql("""
-    SELECT 'system.access.audit' AS source, COUNT(*) AS rows_last_24h
-    FROM system.access.audit
-    WHERE event_date >= current_date() - INTERVAL 1 DAY
-"""))
+result = check("telemetry_readiness")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 4 - Govern the agent endpoint itself (`agent_sp_attribution`)
-# MAGIC A custom agent endpoint may lack the controls a model endpoint has - rate limits,
-# MAGIC guardrails, usage tracking. Where a control is missing, that agent's traffic is
-# MAGIC ungoverned. Inspect agent-like endpoints and report which controls each carries.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-rows = []
-for ep in w.serving_endpoints.list():
-    if not any(h in (ep.name or "").lower() for h in _AGENT_HINTS):
-        continue
-    full = w.serving_endpoints.get(ep.name)
-    gw = full.ai_gateway
-    rows.append({
-        "endpoint": ep.name,
-        "usage_tracking": bool(gw and gw.usage_tracking_config),
-        "inference_table": bool(gw and gw.inference_table_config),
-        "rate_limits": bool(gw and gw.rate_limits),
-        "guardrails": bool(gw and gw.guardrails),
-    })
-if rows:
-    display(spark.createDataFrame(rows))
-else:
-    print("No agent-like endpoints found by name (agent/assistant/bot/rag/chain).")
+result = check("agent_sp_attribution")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Save your result and stop
+# MAGIC Review the target, caller identity, observed result, and unresolved blockers. Keep the
+# MAGIC notebook output with your notes. The `results` dictionary contains the returned app-check
+# MAGIC results for this Python session; save it before restarting compute. It does not update an
+# MAGIC app's shared progress store. Follow the quickstart's cleanup instructions and restore any
+# MAGIC temporary settings. No result marks a manual outcome complete automatically.

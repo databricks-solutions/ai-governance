@@ -2,125 +2,108 @@
 # MAGIC %md
 # MAGIC # External Providers - reference queries
 # MAGIC
-# MAGIC Standalone version of the checks the **External Providers** accelerator runs inside the
-# MAGIC AI Governance Workshop app, so you can reference and run them without deploying the app.
-# MAGIC Each section mirrors one in-app step and its `test`. SQL runs through `spark.sql`;
-# MAGIC everything else uses the Databricks SDK / REST. See `README.md`.
+# MAGIC Follow [QUICKSTART.md](QUICKSTART.md) for the small task's preparation and stopping point.
+# MAGIC These cells call the same backend check functions as the workshop app. Results can differ
+# MAGIC with configuration, permissions, identity, and data arrival time; the check implementation is shared.
+# MAGIC Use the complete repository in a Databricks Git folder. No app deployment is required.
+# MAGIC Checks run as your notebook identity. No app-user token is forwarded by this notebook.
+# MAGIC
+# MAGIC Live checks start off. Run only the sections named by your quickstart. Optional checks can
+# MAGIC send model requests; the policy-creation check needs a second explicit write gate.
+# MAGIC Do not use Run All as a substitute for the manual steps or reviewing test-resource targets.
 
 # COMMAND ----------
 
-# MAGIC %pip install --quiet --upgrade databricks-sdk
-# MAGIC %restart_python
+# MAGIC %pip install -r ../../workshop_app/requirements.txt
 
 # COMMAND ----------
 
-import json
+from pathlib import Path
+import sys
 
-from databricks.sdk import WorkspaceClient
+repo = next((candidate for candidate in [Path.cwd(), *Path.cwd().parents]
+             if (candidate / "accelerators/_shared.py").is_file()
+             and (candidate / "workshop_app/config/workshop.yaml").is_file()), None)
+if repo is None:
+    raise RuntimeError("Open this notebook from its folder in the complete repository checkout.")
+shared_path = str(repo / "accelerators")
+if shared_path not in sys.path:
+    sys.path.insert(0, shared_path)
+from _shared import create_widgets, initialize
 
-dbutils.widgets.text("catalog", "main", "Approved-models catalog to check for isolation")
-dbutils.widgets.text("project", "ai_governance_workshop", "Project tag to attribute usage to")
+create_widgets(dbutils)
 
-CATALOG = dbutils.widgets.get("catalog")
-PROJECT = dbutils.widgets.get("project")
-w = WorkspaceClient()
+# COMMAND ----------
 
-# Endpoint-name substrings the app treats as external-provider routes.
-_EXTERNAL_HINTS = ("bedrock", "openai", "gpt", "anthropic", "claude", "external")
+# MAGIC %md
+# MAGIC ## Setup: fill the widgets, then run this cell
+# MAGIC Required: warehouse_id, catalog, and schema. The schema must already exist.
+# MAGIC Use the service widget for the model-service name. Set MCP/project widgets only for tasks
+# MAGIC that use them. Edit workshop_app/config/workshop.yaml if a remaining model or policy input
+# MAGIC needs to differ from its example. Rerun this setup cell after changing configuration widgets.
+# MAGIC Enable run_live_checks only after reviewing the target. allow_write_checks remains no
+# MAGIC unless you deliberately create a new policy function. Preparation makes no workspace calls.
+
+# COMMAND ----------
+
+check, results = initialize(dbutils, repo, globals().get("results", {}))
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 1 - Inventory current provider access (`list_endpoints`)
-# MAGIC Map how external providers are reached today. The target is a single governed path;
-# MAGIC start by listing the serving endpoints that exist.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-endpoints = list(w.serving_endpoints.list())
-print(f"{len(endpoints)} serving endpoint(s):")
-for ep in endpoints:
-    print("  -", ep.name)
+result = check("list_endpoints")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 2 - Route a provider through the Gateway (`external_provider_routing`)
-# MAGIC Which serving endpoints look like external-model providers routed through the Gateway
-# MAGIC (Bedrock / OpenAI / Anthropic)? Registering them as external models behind a governed
-# MAGIC endpoint makes them inherit the same limits, guardrails, and logging.
+# MAGIC Name-based discovery is a hint. Confirm the provider configuration for your exact target route manually.
 
 # COMMAND ----------
 
-external = [ep.name for ep in endpoints if any(h in (ep.name or "").lower() for h in _EXTERNAL_HINTS)]
-print("External-provider-looking endpoints:", external or "(none found by name)")
+result = check("external_provider_routing")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 3 - Credentials in secrets, never inline (`provider_secret_readiness`)
-# MAGIC A provider key pasted into config is the first pitfall. Store it in a secret scope and
-# MAGIC reference it as `{{secrets/<scope>/<key>}}` - a read of the endpoint then returns the
-# MAGIC reference, never the value. List the scopes and check which external endpoints reference
-# MAGIC a secret.
+# MAGIC Inspect the intended provider credential fields manually. A detected secret reference alone does not establish complete credential security.
 
 # COMMAND ----------
 
-scopes = [s.name for s in w.secrets.list_scopes()]
-print("Secret scopes:", scopes)
-
-def references_secret(ep_name: str) -> bool:
-    full = w.serving_endpoints.get(ep_name)
-    blob = json.dumps(full.as_dict(), default=str)
-    return "{{secrets/" in blob
-
-for name in external:
-    print(f"  {name}: references a secret = {references_secret(name)}")
-if not external:
-    print("No external endpoints to check yet.")
+result = check("provider_secret_readiness")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 4 - Bind approved models to approved workspaces (`workspace_binding_check`)
-# MAGIC "Approved models" is only advisory until the catalog is `isolation_mode = ISOLATED` with
-# MAGIC explicit workspace bindings - otherwise any workspace on the metastore can bind it.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-cat = w.catalogs.get(CATALOG)
-print("Catalog:", CATALOG, "| isolation_mode:", cat.isolation_mode)
-if str(cat.isolation_mode) == "ISOLATED":
-    bindings = w.api_client.do("GET", f"/api/2.1/unity-catalog/bindings/catalog/{CATALOG}")
-    print(json.dumps(bindings, indent=2, default=str))
-else:
-    print(">>> Not ISOLATED - the approved-models list is advisory only until you isolate + bind.")
+result = check("workspace_binding_check")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 5 - Confirm routed usage by project (`usage_by_project`)
-# MAGIC Migrate one workload that bypasses governance onto the governed endpoint, then confirm
-# MAGIC its traffic and cost attribute by project tag (request tag or endpoint tag).
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-p = "'" + PROJECT.replace("'", "''") + "'"
-display(spark.sql(f"""
-    SELECT requester,
-           COALESCE(service_name, endpoint_name) AS target,
-           SUM(CASE WHEN request_tags['project']  = {p} THEN 1 ELSE 0 END) AS request_tagged,
-           SUM(CASE WHEN endpoint_tags['project'] = {p} THEN 1 ELSE 0 END) AS endpoint_tagged,
-           COUNT(*)          AS requests,
-           SUM(total_tokens) AS tokens
-    FROM system.ai_gateway.usage
-    WHERE event_time > current_timestamp() - INTERVAL 7 DAYS
-      AND (request_tags['project'] = {p} OR endpoint_tags['project'] = {p})
-    GROUP BY 1, 2 ORDER BY tokens DESC LIMIT 20
-"""))
+result = check("usage_by_project")
 
-# Table watermark - if the query above is empty, check how fresh the usage table is.
-display(spark.sql("""
-    SELECT max(event_time) AS latest_event, current_timestamp() AS now_ts
-    FROM system.ai_gateway.usage
-"""))
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Save your result and stop
+# MAGIC Review the target, caller identity, observed result, and unresolved blockers. Keep the
+# MAGIC notebook output with your notes. The `results` dictionary contains the returned app-check
+# MAGIC results for this Python session; save it before restarting compute. It does not update an
+# MAGIC app's shared progress store. Follow the quickstart's cleanup instructions and restore any
+# MAGIC temporary settings. No result marks a manual outcome complete automatically.

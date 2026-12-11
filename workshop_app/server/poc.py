@@ -23,16 +23,11 @@ from typing import Any
 # and used as the Business Value line on each pillar's scope group. Keyed by the pillar id from
 # steps.yaml. Accelerators (any other id) fall back to a generic line.
 PILLAR_OBJECTIVES = {
-    "choice": "Any model, tool, or agent behind one Unity Catalog control plane - proprietary and "
-              "open-weight addressed the same way, governed by UC grants, so model choice is never "
-              "a single-vendor bet.",
-    "cost": "Every request priced, projected, budgeted, and attributed to a team and a task - so AI "
-            "spend is visible, forecastable, and capped before it runs away.",
-    "control": "Rate limits, guardrails, and MCP policies that deny specific calls, with identity "
-               "propagation and the audit telemetry that proves each control actually fired.",
+    "choice": "Call a governed model service by its Unity Catalog name and review visible access and traffic.",
+    "cost": "Review available spend, throughput-limit configuration, prepared budgets, and usage attribution.",
+    "control": "Create a workshop model service, review its grants, test a guardrail, and inspect audit evidence.",
 }
-_ACCEL_OBJECTIVE = ("A production deep-dive on one priority capability, governed through the same "
-                    "control plane as the core pillars.")
+_ACCEL_OBJECTIVE = "Complete one focused follow-up task and record the evidence and remaining limitations."
 
 # Status shown on carried / incomplete tasks and scope rows, cleaned for display.
 _STATUS_LABEL = {
@@ -40,6 +35,7 @@ _STATUS_LABEL = {
     "n/a": "N/A",
     "not_started": "Not started",
     "action_required": "Action needed",
+    "awaiting_confirmation": "Check passed; outcome awaits confirmation",
     "failed": "Failed - needs follow-up",
     "done": "Proven in workshop",
 }
@@ -73,6 +69,8 @@ def build_poc_doc(outcomes: dict, customer: str | None = None) -> dict:
     # that left a status). An untouched accelerator is not part of this engagement, so it stays
     # out of the POC doc entirely.
     def _selected(group: dict) -> bool:
+        if group.get("selected"):
+            return True
         for s in group["steps"]:
             if s.get("complete") or s.get("poc"):
                 return True
@@ -173,16 +171,15 @@ def build_poc_doc(outcomes: dict, customer: str | None = None) -> dict:
         "subtitle": "AI Governance - Production POC",
         "generated_at": outcomes.get("generated_at"),
         "intro": (
-            f"The AI Governance Workshop proved Choice, Cost, and Control live on {cust}'s own "
-            "workspace. This POC takes that from a working session to production: every control the "
-            "room could not finish becomes a tracked task below, and the goal is to drive the list "
-            "to zero so AI at " + cust + " runs on one governed control plane - every model, tool, "
-            "and agent inventoried, every request priced and attributed, every policy enforced and "
-            "audited."
+            f"This document records the AI Governance Workshop outcomes for {cust}. "
+            "Confirmed activities and unfinished work appear below. A recorded outcome covers "
+            "the evidence described for that activity; a configuration review does not establish "
+            "enforcement. Complete the follow-up tasks and your organization's production review "
+            "before relying on these controls for a production workload."
         ),
         "summary": {
             "done": done, "applicable": applicable, "na": na, "pct": pct,
-            "line": (f"{done} of {applicable} applicable controls were proven live in the "
+            "line": (f"{done} of {applicable} applicable activities have confirmed outcomes in the "
                      f"workshop ({pct}%)" + (f"; {na} marked N/A" if na else "") +
                      f". The remaining {max(applicable - done, 0)} are the POC punch list below."),
         },
@@ -217,8 +214,8 @@ def build_poc_doc(outcomes: dict, customer: str | None = None) -> dict:
             ["Production sign-off", "Readout and transition to steady state", "[ ]", "[ ]"],
         ],
         "resources": [
-            ["AI Governance overview", "go/aigovernance"],
-            ["Unity Gateway documentation", "https://docs.databricks.com"],
+            ["Customer walkthrough", "https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/START_HERE.md"],
+            ["Unity Gateway documentation", "https://docs.databricks.com/aws/en/ai-gateway/"],
             ["Workshop app", "https://github.com/databricks-solutions/ai-governance"],
             ["AI governance maturity assessment",
              "https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/docs/AI_Governance_Maturity_Assessment.xlsx"],

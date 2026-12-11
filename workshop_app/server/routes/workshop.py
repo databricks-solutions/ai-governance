@@ -1,15 +1,49 @@
 """Workshop content, test execution, and progress tracking."""
 from datetime import datetime, timezone
+from pathlib import Path
+import re
+from urllib.parse import urljoin
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
 
-from .. import config, deep_links, pdf, poc, routing, store
+from .. import config, deep_links, pdf, poc, routing, scope, store
 from ..config import get_accelerators, get_brochure, get_prerequisites, get_steps
 from ..tests_registry import run_test
 
 router = APIRouter()
+
+
+@router.get("/progress/storage")
+def progress_storage():
+    return store.storage_status()
+
+
+@router.post("/progress/storage/retry")
+def retry_progress_storage():
+    return store.retry_persist()
+
+
+class WorkshopScope(BaseModel):
+    accelerator_ids: list[str]
+    extension_ids: list[str]
+
+
+@router.get("/scope")
+def get_scope():
+    return scope.current()
+
+
+@router.post("/scope")
+def set_scope(body: WorkshopScope):
+    selection = body.model_dump()
+    try:
+        scope.validate(selection)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    store.save(scope.SCOPE_KEY, "scope", "configured", result=selection)
+    return selection
 
 # Version of the outcomes-JSON contract. Bumped to 2 when the account/Salesforce identifiers
 # were removed (the workshop is deployed once per engagement). Bumped to 3 when per-step outcome
@@ -27,7 +61,23 @@ def _resolve_group(group: dict) -> dict:
         if step.get("manual", {}).get("deep_link"):
             step["manual"] = {**step["manual"], "url": deep_links.resolve(step["manual"]["deep_link"])}
         out_steps.append(step)
-    return {**group, "steps": out_steps}
+    quickstart = {
+        "acc_mcp": "mcp-servers", "acc_agent_registry": "agent-registry",
+        "acc_coding_agent": "coding-agents", "acc_external_provider": "external-providers",
+        "acc_policies_guardrails": "policies-and-guardrails", "acc_skills": "skills",
+    }.get(group["id"])
+    result = {**group, "steps": out_steps}
+    if quickstart:
+        path = Path(__file__).resolve().parents[3] / "accelerators" / quickstart / "QUICKSTART.md"
+        # The frontend bundle build packages these guides for deployed apps.
+        if not path.exists():
+            path = Path(__file__).resolve().parents[2] / "frontend" / "dist" / "quickstarts" / quickstart / "QUICKSTART.md"
+        if path.exists():
+            result["quickstart_body"] = re.sub(
+                r"\]\((?!https?://)([^)]+)\)", lambda m: "](" + urljoin(
+                    f"https://github.com/databricks-solutions/ai-governance/blob/main/accelerators/{quickstart}/", m[1]) + ")",
+                path.read_text())
+    return result
 
 
 @router.get("/workshop")
@@ -35,7 +85,12 @@ def workshop_content():
     """The full guidebook: intro + pillars/steps. Resolves manual deep links to URLs."""
     steps = get_steps()
     pillars = [_resolve_group(p) for p in steps.get("pillars", [])]
-    return {"intro": steps.get("intro", {}), "pillars": pillars}
+    guide = (Path(__file__).resolve().parents[2] / "START_HERE.md").read_text()
+    # The same local file supplies the repo guide and in-app walkthrough. Resolve relative
+    # supporting links for the app's HTTP-only Markdown renderer.
+    guide = re.sub(r"\]\((?!https?://)([^)]+)\)", lambda m: "](" + urljoin(
+        "https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/", m[1]) + ")", guide)
+    return {"intro": {**steps.get("intro", {}), "guide": guide}, "pillars": pillars}
 
 
 @router.get("/accelerators")
@@ -141,6 +196,18 @@ def set_progress(body: Progress):
     return {"ok": True}
 
 
+class EvidenceNotes(BaseModel):
+    step_id: str
+    pillar_id: str
+    notes: str
+
+
+@router.post("/notes")
+def set_notes(body: EvidenceNotes):
+    store.set_notes(body.step_id, body.pillar_id, body.notes)
+    return {"ok": True}
+
+
 class Outcome(BaseModel):
     step_id: str
     pillar_id: str
@@ -196,12 +263,13 @@ def _build_outcomes() -> dict:
     identifier - the app is deployed once per workshop.
     """
     progress = get_progress()  # {step_id: {status, last_result, notes, outcome, poc, ...}}
+    selection = scope.current(progress)
     totals = {"total": 0, "applicable": 0, "done": 0, "na": 0}
     poc_items: list[dict] = []
 
     def _group_out(group: dict) -> dict:
         steps_out = []
-        for s in group["steps"]:
+        for s in scope.steps_for(group, progress, selection):
             saved = progress.get(s["id"], {})
             raw_status = saved.get("status", "not_started")
             outcome = saved.get("outcome")            # "done" | "na" | None (hand-marked)
@@ -211,7 +279,8 @@ def _build_outcomes() -> dict:
             # result badge but never auto-marks a step done, so the recorded outcomes reflect what
             # the room deliberately confirmed, not just which tests happened to run green.
             achieved = (not na) and (outcome == "done")
-            disp = "n/a" if na else ("done (marked)" if achieved else raw_status)
+            disp = ("n/a" if na else "done (marked)" if achieved else
+                    "awaiting_confirmation" if raw_status == "done" else raw_status)
             totals["total"] += 1
             if na:
                 totals["na"] += 1
@@ -231,6 +300,8 @@ def _build_outcomes() -> dict:
                 "na": na,
                 "complete": achieved,
                 "notes": saved.get("notes"),
+                "check_kind": (saved.get("last_result") or {}).get("check_kind")
+                if isinstance(saved.get("last_result"), dict) else None,
                 "last_result_summary": (saved.get("last_result") or {}).get("summary")
                 if isinstance(saved.get("last_result"), dict) else None,
                 "updated_at": saved.get("updated_at"),
@@ -239,10 +310,12 @@ def _build_outcomes() -> dict:
                 poc_items.append({"pillar_id": group["id"], "step_id": s["id"],
                                   "title": s["title"], "status": disp, "notes": saved.get("notes")})
             steps_out.append(row)
-        return {"pillar_id": group["id"], "title": group["title"], "steps": steps_out}
+        return {"pillar_id": group["id"], "title": group["title"], "steps": steps_out,
+                "selected": group["id"] in selection["accelerator_ids"]}
 
     pillars_out = [_group_out(p) for p in workshop_content()["pillars"]]
-    accelerators_out = [_group_out(a) for a in accelerators_content()["accelerators"]]
+    accelerators_out = [_group_out(a) for a in accelerators_content()["accelerators"]
+                        if a["id"] in selection["accelerator_ids"]]
 
     # Next steps = anything applicable that isn't achieved, to drive follow-up. N/A drops out.
     next_steps = [

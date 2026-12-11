@@ -1,42 +1,26 @@
-# Accelerator - Coding Agents
+# Coding accelerator
 
-Route dev-agent traffic (Claude Code, Cursor, `ucode`, Codex) through the gateway, prove it is
-actually governed, attribute per developer, and cap the spend. A ~3-hour deep dive on the surface
-where the field sees the most questions and the most silent failures.
+**[Start the tactical task: Check one developer’s coding-agent route](QUICKSTART.md)**
 
-Coding agents call model providers directly by default. Pointing them at the governed model
-service (OpenAI-compatible base URL + the service FQN as the model) puts every request behind the
-gateway's limits, guardrails, and telemetry - and they identify themselves in `user_agent`, so
-spend attributes to a real developer with no tagging. Prefer **OAuth** over a PAT.
+Allow about 20 minutes after preparation. The quickstart supplies prerequisites, numbered steps, expected evidence, troubleshooting, and cleanup. You can complete it with or without the workshop app.
 
-## What you'll prove
+The task sends one small request and reviews the intended service and developer identity in usage records. It needs an already configured client and can take longer when telemetry has not arrived. It does not prove a rate limit or spend cap.
 
-Check where coding-agent traffic actually lands (governed model service vs a legacy endpoint) ·
-per-developer attribution · whether controls fire on the provider-native path as well as the
-OpenAI-compatible one · a live HTTP 429 from a burst · 30-day spend per model/user · a secret-leak
-scan over denied/failed audit rows.
+## Optional extensions
 
-## Notebooks in this folder
+These longer exercises have separate setup and run time. They are not required to finish the tactical task.
 
-| Notebook | What it is |
+| Material | Purpose |
 |---|---|
-| [`reference_queries.py`](reference_queries.py) | The app's checks for all six steps - routing, attribution, path coverage, the 429 burst, budget, and audit scan - runnable without the app. |
-| [`rate_limiting.py`](rate_limiting.py) | Deep dive: per-endpoint & per-user token/request limits and observing `429`. |
-| [`usage_tracking_finops.py`](usage_tracking_finops.py) | Deep dive: tokens & cost from system tables + a budget alert. Ships with [`usage_dashboard.lvdash.json`](usage_dashboard.lvdash.json). |
-| [`openai_agents_sdk.py`](openai_agents_sdk.py) | Deep dive: point an existing agent stack at the OpenAI-compatible endpoint. |
+| [reference_queries.py](reference_queries.py) | Shared app routing and attribution checks plus optional path, burst, budget-basis, and audit checks. Review the configured service and caller before enabling live checks. |
+| [rate_limiting.py](rate_limiting.py) | Configure limits and observe throttling. Use dedicated test resources. |
+| [usage_tracking_finops.py](usage_tracking_finops.py) | Usage and cost analysis; includes [usage_dashboard.lvdash.json](usage_dashboard.lvdash.json). |
+| [openai_agents_sdk.py](openai_agents_sdk.py) | Connect an agent stack using the OpenAI-compatible path. |
 
-## Prerequisites
+## Record the result
 
-- A SQL warehouse; `SELECT` on `system.ai_gateway` (attribution, routing, budget) and
-  `system.access` (audit scan) - account/metastore admin grants.
-- A governed serving endpoint with rate limits configured (for the 429 demo). Rate-limit changes
-  can take ~1–2 hours to take effect, and the limit must apply to the caller's identity (or be
-  endpoint-wide) to trip.
-- Some coding-agent traffic already routed through the gateway, or the attribution/route steps
-  return "no traffic yet".
+Follow the quickstart’s stopping point. In the app, open **Outcomes**, record what the evidence shows, and download your results. Without the app, save notebook outputs and a short list of unresolved actions. Do not mark an outcome complete based only on a green configuration or readiness check.
 
-## How to run
+## Throughput and budget extensions
 
-Clone this repo into Databricks (Repos or **Workspace → Import**), open a notebook, set the
-widgets at the top to your workspace, and run top to bottom. The 429 burst sends real requests to
-the endpoint; everything else is read-only.
+[Rate limits](https://docs.databricks.com/aws/en/ai-gateway/rate-limits) can allow short bursts above the configured rate. A successful HTTP 429 probe demonstrates that rejection for that caller and request; it does not prove an exact immediate spend ceiling. [Budgets](https://docs.databricks.com/aws/en/admin/account-settings/budgets) can support alerts and **Block usage** according to the actual configuration and available account features. Inspect that configuration and capture the relevant behavior separately from usage queries.

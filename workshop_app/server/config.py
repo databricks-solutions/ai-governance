@@ -83,9 +83,11 @@ def get_brochure() -> dict:
 
 
 def get_workspace_client() -> WorkspaceClient:
-    if IS_DATABRICKS_APP:
+    if IS_DATABRICKS_APP or os.environ.get("DATABRICKS_RUNTIME_VERSION"):
         return WorkspaceClient()
-    profile = os.environ.get("DATABRICKS_PROFILE", "DEFAULT")
+    profile = os.environ.get("DATABRICKS_PROFILE")
+    if not profile:
+        raise RuntimeError("Set DATABRICKS_PROFILE to your chosen profile for local execution.")
     return WorkspaceClient(profile=profile)
 
 

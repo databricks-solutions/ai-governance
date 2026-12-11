@@ -1,4 +1,5 @@
 *conf*.json
+!workshop_app/frontend/tsconfig.json
 .DS_Store
 __pycache__
 .idea/

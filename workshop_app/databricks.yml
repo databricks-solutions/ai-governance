@@ -5,9 +5,9 @@
 #     --var="warehouse_id=<id>" --var="catalog=<uc-catalog>"
 #   databricks bundle run ai_governance_workshop_app -t dev -p <profile>
 #
-# catalog and schema now have DEFAULTS (uaigw_fe / workshop - our internal hosted instance), so a
-# bare deploy targets that instance. On a CUSTOMER workspace ALWAYS override the catalog with
-# --var="catalog=<your-catalog>" - uaigw_fe will not exist there. Only warehouse_id has no default.
+# Pass the customer catalog and warehouse explicitly. Choose a dedicated schema and
+# preserve the app name when upgrading an existing deployment. A separate rehearsal
+# target keeps validation state independent of dev/prod.
 #
 # `deploy` builds the frontend (artifacts step below), creates the schema + volume, creates the
 # app AND grants the app's own service principal on the schema/volume in ONE pass (the grant
@@ -63,19 +63,16 @@ sync:
     - "frontend/src"
 
 variables:
+  app_name:
+    description: "App name (lowercase letters, digits and hyphens, at most 30 characters). Keep an existing app name when upgrading a deployment."
+    default: aigov-${workspace.current_user.domain_friendly_name}
   # warehouse_id is required with NO default: a command missing it fails immediately
   # ("no value assigned to required variable ...") rather than deploying an app that looks
   # fine and then fails every governance step in front of the customer.
   warehouse_id:
     description: "SQL warehouse id the app uses. Find one: databricks warehouses list"
-  # catalog/schema default to our internal hosted instance (uaigw_fe / workshop) so repeat
-  # deploys of it need no --var. The bundle creates the schema INSIDE this catalog; the catalog
-  # itself must already exist. On a CUSTOMER workspace ALWAYS pass --var="catalog=<your-catalog>"
-  # (uaigw_fe will not exist there) - the default is a convenience for the internal instance, not
-  # a value a customer should ship into.
   catalog:
-    description: "UC catalog to create the workshop schema in. Default uaigw_fe (internal instance); customers override, e.g. --var=catalog=main."
-    default: uaigw_fe
+    description: "Existing customer Unity Catalog catalog; pass --var=catalog=<catalog>."
   workshop_group:
     description: "Group granted CAN_USE on the app so attendees can open it."
     default: users
@@ -126,7 +123,7 @@ resources:
 
   apps:
     ai_governance_workshop_app:
-      name: ai-governance-workshop
+      name: ${var.app_name}
       description: "AI Governance Workshop - guided choice/cost/control with live tests."
       source_code_path: ./
       # App runtime config lives HERE (not a committed app.yaml) so catalog/schema/warehouse
@@ -146,13 +143,7 @@ resources:
       config:
         command:
           - "python"
-          - "-m"
-          - "uvicorn"
-          - "app:app"
-          - "--host"
-          - "0.0.0.0"
-          - "--port"
-          - "8000"
+          - "run.py"
         env:
           - name: DATABRICKS_WAREHOUSE_ID
             value: ${var.warehouse_id}
@@ -180,15 +171,11 @@ targets:
     # schema/volume the bundle did not create. Names stay literal here so the bundle,
     # config/workshop.yaml, and the running app all agree.
     #
-    # `dev` serves BOTH customer self-deploys (their own workspace + --var warehouse_id/catalog,
-    # see README / PREREQUISITES.md) AND our single internal hosted instance on the shared Unity
-    # Gateway stable FEVM. catalog=uaigw_fe and schema=workshop are the variable defaults now,
-    # so refreshing the hosted instance only needs the warehouse_id:
-    #   databricks bundle deploy -t dev -p fevm-uaigw-stable --var="warehouse_id=9ac8efcd98a76929"
-    #   databricks bundle run ai_governance_workshop_app -t dev -p fevm-uaigw-stable --var="warehouse_id=9ac8efcd98a76929"
-    # (Pass --var="catalog=..." / "schema=..." only to override the defaults. Host comes from
-    # --profile. The old shm-skunkworks instance was removed so uaigw is the single authoritative
-    # deployment.)
+    # Existing deployments should keep their original schema and explicitly pass app_name.
     default: true
   prod:
     mode: production
+    variables:
+      app_name: ai-governance-workshop
+  # A separate target keeps rehearsal state apart from an existing dev/prod deployment.
+  rehearsal: {}

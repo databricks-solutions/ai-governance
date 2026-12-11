@@ -1,179 +1,86 @@
-# Workshop prerequisites
+# Prepare for the workshop
 
-Everything that must be true **before** the room sits down. Ordered by lead time, because the
-items that stall a workshop are the ones needing an account admin, and those take days.
+Complete preparation before starting the two hour core. You can run the workshop on your own once an administrator has supplied the access you need. One person can hold several roles; the workshop does not require a facilitator.
 
-Send §1 and §2 to the customer at least **one week out**. Run §5 the **day before**.
+Start with the [customer walkthrough](../START_HERE.md). The [app checklist](../config/prerequisites.yaml) contains the same preparation items in a form you can tick or export. The checklist ticks stay in the browser; they do not prove that a permission or feature works.
 
-> **The one-line test:** `GET /api/health` on the deployed app returns
-> `{"status":"ok","config_problems":[]}`. If it names a problem, that is your blocker list.
+## 1. Arrange access about a week ahead
 
----
+Ask an account or metastore administrator to confirm:
 
-## 1. Account admin - start here (days of lead time)
+- Unity AI Gateway and Unity Catalog are available in your workspace and your organization permits the features you plan to use.
+- A foundation model service is available for the default exercise. Replace model names in `config/workshop.yaml` when your workspace offers different models.
+- You can deploy a Databricks App, use a SQL warehouse, and create a new workshop schema inside an existing catalog.
+- The app can read usage and audit data. The administrator grants these permissions to the app identity after deployment.
+- Network rules allow the model calls and reporting queries. If you plan to use inference tables, confirm that the selected catalog supports them and that payload logging works.
 
-These cannot be fixed on the day. Nothing else matters if these are missing.
+Choose a dedicated schema name. Choose a unique app name and a dedicated schema. Keep both names unchanged when updating the same deployment; use a separate bundle target such as `rehearsal` for validation. Record the workspace URL, catalog name, schema name, warehouse ID, and workshop group name.
 
-| # | Item | Why it's needed | Who |
-|---|---|---|---|
-| 1 | **Unity Gateway enabled** on the account and the workshop workspace | Nothing in the workshop works without it | Account admin |
-| 2 | **`USE CATALOG` on `system` + `USE SCHEMA, SELECT` on `system.ai_gateway`** for the app's service principal | **6 steps** read this: spend by model, budget status, usage by project, coding-agent attribution, MCP telemetry, telemetry readiness | Account or metastore admin |
-| 3 | **`USE SCHEMA, SELECT` on `system.access`** for the app's service principal | **2 steps**: the audit trail and the secret-leak scan | Account or metastore admin |
-| 4 | **Service policies (Beta) enabled** - only if MCP policy steps are in scope | Attaching an ALLOW/DENY policy | Account admin |
-| 5 | **Managed MCP preview enabled** - only if MCP steps are in scope | `/api/2.0/mcp/...` endpoints | Account admin |
-| 6 | *Optional:* ability to **read grants on `system`** (MANAGE or metastore-admin) | `choice_default_access` reads them directly instead of asking an admin mid-session | Metastore admin |
+The core does not require an external provider key, coding agent, existing custom agent, or MCP server. Prepare those only for the accelerator you choose. MCP means Model Context Protocol, a way for AI applications to call tools. Confirm the MCP and service-policy features on your account before choosing an MCP task; a provided service may not expose a write tool.
 
-On item 6: reading grants needs ownership, `MANAGE`, or metastore-admin, which the app's service
-principal normally does **not** have on `system`. Without it the step reports "ask an admin" and
-gives the statement to run - the finding still lands, it just costs a minute in the room. If you
-can get it in advance, do; if not, have an admin ready to run:
+## 2. Install tools and choose a connection
 
-```sql
-SHOW GRANTS ON SCHEMA system.ai;   -- look for EXECUTE granted to `account users`
-SHOW GRANTS ON CATALOG system;     -- the grant is inherited from here
-```
-
-Get the app's service principal with `databricks apps get ai-governance-workshop --output json`
-(field `service_principal_client_id`), then run:
-
-```sql
-GRANT USE CATALOG ON CATALOG system TO `<app-sp-client-id>`;
-GRANT USE SCHEMA, SELECT ON SCHEMA system.ai_gateway TO `<app-sp-client-id>`;
-GRANT USE SCHEMA, SELECT ON SCHEMA system.access     TO `<app-sp-client-id>`;
-
--- Optional: internal DBU-billed foundation-model spend in dollars. The workshop's own routing
--- tiers are internal system.ai.* models, so without this the spend/budget steps show external
--- spend only (which is $0 on an internal-only workspace).
-GRANT USE SCHEMA, SELECT ON SCHEMA system.billing    TO `<app-sp-client-id>`;
-```
-
-**Two required schemas, one optional.** Beyond `system.ai_gateway` and `system.access`, the app
-reads `system.billing` **only if granted**, to price internal DBU-billed spend. `system.serving`
-and `system.information_schema` were each removed once they proved avoidable, precisely to keep
-this ask small.
-
-### Why these grants, exactly
-
-The Gateway records what it did in **system tables**, and the app reads them over the SQL
-warehouse as its own service principal. Nothing else can answer "what did this cost?" or "who
-called that?" - the control APIs report *configuration*, not *behaviour*. So without these two
-grants the workshop can still prove a control **exists**; it cannot prove it **fired**.
-
-Precisely which steps need which grant (8 of the 20 core steps):
-
-| Grant | Steps that need it |
-|---|---|
-| `system.ai_gateway` | `cost_spend_by_model` · `cost_budgets` · `cost_usage` · `control_coding_agents` · `mcp_telemetry` (accelerator) · `telemetry_readiness` (accelerator) |
-| `system.access` | `control_audit` · `pii_safety_readiness` (accelerator) |
-
-`USE CATALOG ON CATALOG system` is needed as well: `USE SCHEMA` alone does not grant traversal
-to the parent catalog, so the query fails before reaching the table.
-
-**If the grants don't land in time, run the workshop anyway.** The routing ROI, endpoint
-discovery, the `system.ai` default-access check, endpoint ACLs, asset inventory, rate limits,
-guardrail tests, and MCP policy create/verify all use the serving and Unity Catalog APIs and
-need **no `system` data access**. The telemetry steps report "action needed" instead of
-passing. That is a visible, honest gap - not a failure. What you lose is every *number*: the
-dollar figures, the attribution, and the audit evidence.
-
----
-
-## 2. Platform / metastore (hours)
-
-| # | Item | Detail |
-|---|---|---|
-| 6 | **A Unity Catalog catalog** the workshop can use | Must already exist - the bundle creates the *schema*, not the catalog. Passed as `-c`. |
-| 7 | **A SQL warehouse**, running | Passed as `-w`. Serverless is fine and starts fastest. |
-| 8 | **Deployer privileges** | Create Databricks Apps; `USE CATALOG` + `CREATE SCHEMA` on the target catalog; `CAN_USE` on the warehouse. |
-| 9 | **An external-storage catalog** - only if guardrail/PII steps are in scope | Inference tables cannot be created in a default-storage catalog. |
-| 10 | **Workshop group** for app access | Passed as `-g`; attendees get `CAN_USE`. Defaults to `users`. |
-
----
-
-## 3. Identity, network, and agents (hours to days)
-
-| # | Item | Detail |
-|---|---|---|
-| 11 | **Pilot users from the customer IdP** | Per-user attribution is only meaningful with real identities, not shared logins. |
-| 12 | **Egress allowlisted** - only if external providers or external MCP are in scope | The serving layer must reach the provider. |
-| 13 | **Coding agent chosen** | Claude Code, Cursor, or Codex. `ucode` is the fastest path: `uv tool install git+https://github.com/databricks/ucode` then `ucode <agent>`. Needs Python 3.12+. |
-| 14 | **Participants can install locally** | If laptops are locked down, the coding-agent steps become a demo rather than hands-on. Worth knowing in advance. |
-
----
-
-## 4. Content decisions (minutes, but make them beforehand)
-
-These are small and they materially change how well the workshop lands.
-
-| # | Decision | Why it matters |
-|---|---|---|
-| 15 | **A representative prompt** for the routing ROI step | `cost.routing.sample_prompt`. The savings number only persuades if it's *their* kind of work. |
-| 16 | **Negotiated `$/DBU` rate** | `cost.routing.dbu_to_usd`. Until set, dollars are list-price illustrative - token counts are always real. |
-| 17 | **Which accelerator** (if any) | Pick the one matching their priority. Don't run all five. |
-| 18 | **Which MCP service** to govern | `mcp.builtin_service`. Availability differs per workspace - see the caveat below. |
-| 19 | **Who owns the AI budget** | Determines whether the FinOps owner needs to be in the room. |
-
-### MCP caveats worth knowing before you promise a demo
-
-Verified on a live workspace, 2026-08-06:
-
-- **`system.ai.github` is already filtered to read-only** - 26 tools, no `push_files`. A
-  "deny the write tool" demo needs an **external** MCP that actually exposes one.
-- **`system.ai.atlassian` returned 403** pending per-user OAuth consent. Complete consent
-  (service page → Login) before the session, or pick another service.
-- **`system.ai.*` grants `EXECUTE` to `account users`** by default. Good finding to *show* a
-  security team; don't be surprised by it live.
-- **Service policies attach to MCP Services only**, not the managed `/api/2.0/mcp/...`
-  endpoints - those aren't securables.
-
----
-
-## 5. Day-before check (10 minutes)
-
-Run these in order. Each has an unambiguous pass condition.
+The app route needs Git, Node.js with npm, and the Databricks CLI on the computer that deploys it. Use the [installation links and setup commands](../START_HERE.md#2-get-the-code-and-choose-your-route). Replace every `<placeholder>` with your value, including the brackets.
 
 ```bash
-# 1. Deploy + start (idempotent - safe to re-run). Plain Databricks Asset Bundle, no scripts.
-databricks bundle deploy -t dev -p <profile> --var="warehouse_id=<id>" --var="catalog=<catalog>"
-databricks bundle run ai_governance_workshop_app -t dev -p <profile>
-
-# 2. Health: must be {"status":"ok","config_problems":[]}
-curl -s -H "Authorization: Bearer $(databricks auth token -p <profile> | jq -r .access_token)" \
-  https://ai-governance-workshop-<workspace-id>.<region>.databricksapps.com/api/health
+databricks auth login --host <workspace-url> --profile <profile>
+databricks current-user me --profile <profile>
+databricks warehouses list --profile <profile>
 ```
 
-Then, in the app itself:
+Check that the second command shows the intended user and the third lists the intended warehouse. A CLI profile stores a workspace connection; use the same explicit profile for every command. Copy the warehouse's ID, not its display name. You can also find it on the warehouse's **Connection details** page.
 
-- [ ] Walkthrough page loads
-- [ ] **Choice → Test connection** passes
-- [ ] **Cost → Show the model panel** lists three models that exist on this workspace
-- [ ] **Cost → Route a prompt** returns a real saving (this is the ROI moment - never
-      demo it untested)
-- [ ] **Control → Create the policy function** succeeds (proves `CREATE FUNCTION`)
-- [ ] At least one telemetry step returns data (proves the `system` grants landed)
-- [ ] A second person can open the app (proves the group grant)
+If you cannot deploy an app, choose the [notebook route](../../reference/README.md) instead. Follow that route's setup and identity instructions throughout an activity.
 
-Anything red here is a prerequisite that didn't land - resolve it before the room, not during.
+## 3. Deploy, then grant the app access
 
----
+Follow [the deployment steps](../START_HERE.md#4-deploy-and-open-the-app). Both deploy and run commands need the same profile, warehouse, catalog, schema, and group values. Deployment creates the app, a schema, and a progress volume; starting it and sending model requests can incur charges.
 
-## 6. Scope guard
+Get the app's service principal, its own non-human identity:
 
-The workshop is 2 hours hands-on plus a short slide intro, and deliberately does **not** try to prove every Gateway feature.
-Resist adding boxes; the goal is a governed path that demonstrably works, not exhaustive
-coverage.
+```bash
+databricks apps get <workshop-app> --profile <profile> --output json
+```
 
-**In scope - the core steps:** the open-by-default posture on `system.ai`, one governed
-endpoint and who may call it, model/tool/agent inventory, a policy that visibly denies
-something, a guardrail that blocks a prompt, a rate limit, spend visible in dollars,
-per-developer coding-agent attribution, a measured routing saving, cost attribution by tag,
-and an audit trail.
+Give `service_principal_client_id` to the administrator. In the SQL editor, the administrator replaces `<app-sp-client-id>` and `<catalog>` and runs:
 
-**Deferred to accelerators or follow-up:** exhaustive per-agent parity, enterprise-wide role
-design, whole-agent runtime guardrails, budget hard-blocking (still rolling out), MCP payload
-logging (not in Beta), and Lakewatch (not enabled on most accounts, so it is not a step).
+```sql
+GRANT USE CATALOG ON CATALOG `<catalog>` TO `<app-sp-client-id>`;
+GRANT USE CATALOG ON CATALOG system TO `<app-sp-client-id>`;
+GRANT USE SCHEMA, SELECT ON SCHEMA system.ai_gateway TO `<app-sp-client-id>`;
+GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO `<app-sp-client-id>`;
 
-If a customer wants more, that's an accelerator (~4h) or a follow-up item in the exported
-outcomes - not extra steps crammed into the core session. For adopting UAIG fresh or
-migrating from a previous Databricks or external gateway, point them at the Adoption and
-Migration field guides rather than growing the workshop.
+-- Add this when reporting internal DBU-billed model spend in dollars.
+GRANT USE SCHEMA, SELECT ON SCHEMA system.billing TO `<app-sp-client-id>`;
+```
+
+The bundle grants the app schema and volume privileges and binds the warehouse. The chosen catalog still needs `USE CATALOG` for the app identity. Confirm the grant after deployment.
+
+| Access | What it supports | What missing access means |
+|---|---|---|
+| Chosen catalog and workshop schema | Workshop functions, inference data, and stored progress | Fix this before activities that create or read these resources |
+| SQL warehouse | Reporting queries | Readiness and reporting checks cannot run |
+| `system.ai_gateway` | Usage and external-provider spend | Record reporting as blocked; configuration checks may still run |
+| `system.access` | Audit records | Record audit evidence as blocked |
+| `system.billing` | Internal DBU-billed model spend in dollars | External-provider dollars do not represent all model spend |
+
+The notebook route runs as the notebook user. Grant that identity the relevant access instead of assuming app grants apply to it. Permission to read a report does not establish permission to invoke a model, and a check using the app identity does not establish a participant's access.
+
+## 4. Check readiness before the core
+
+1. Open the app and visit `<app-url>/api/health`. Expect `{"status":"ok","config_problems":[]}`. This checks required configuration values only.
+2. Run the workspace connection and context checks. Confirm the expected workspace, user identity, and warehouse response.
+3. Confirm an available model service matches the configured base model. Test one harmless sample prompt through the intended route.
+4. Run one reporting query under the identity that the exercise will use. Confirm access and inspect its time range. A new workspace may have no history; an empty table does not prove a failed request or working controls.
+5. Confirm the app can save and reload progress. When a team will share the app, have another group member open it.
+6. Record remaining blockers with an owner. Retry after fixing them. Continue only with activities that do not depend on the missing feature or access.
+
+If an account budget is in scope, create it before the core and record its scope and threshold. Creation and reporting can take time. The core can review a prepared budget; it does not need to wait for an alert or assume that a budget stops spending. Keep budget alert evidence separate from spend-query results.
+
+The optional routing comparison can use the included sample prompts. Supply a negotiated dollar-per-DBU rate for a customer-specific estimate; label default pricing as illustrative. No customer business data is necessary for the default core.
+
+## 5. Keep a recovery path
+
+Use the [troubleshooting table](../START_HERE.md#if-something-does-not-work) when a check fails. Keep error messages without credentials, the activity name, the identity, and the next action in your notes. Usage, audit, and inference data can arrive after a delay; check freshness before deciding that logging failed.
+
+Export results before stopping. Reopen the same deployment to resume and confirm that progress survived. Before cleanup, review workshop-created resources with their owners and preserve evidence your organization needs. The [walkthrough](../START_HERE.md#7-pause-resume-or-clean-up) explains the cleanup order.

@@ -1,29 +1,31 @@
-# Optional add-on accelerators - each a ~2-hour deep dive on one customer need, run after
-# the core control/choice/cost workshop. Same step shape as pillars (config/steps.yaml),
-# so they reuse the StepCard UI, the backend tests, and the outcomes export. `test` values
-# map to server/tests_registry.py; several reuse core tests. Accelerators are all optional,
-# so steps carry no tier badge - only a `where` (where to run the action).
+# Optional self-service tactical tasks. Target durations exclude prerequisites and telemetry lag.
+# Existing step IDs remain stable; quickstart_step_ids selects the default task.
+# Other steps remain available as optional extensions.
 
 overview:
-  title: How to use the accelerators
+  title: Choose a tactical task
   body: |
-    The core workshop covers control, choice, and cost. Accelerators are optional ~2-hour
-    add-ons, each on one topic. Run the one or two the customer needs, not all six.
+    Each accelerator starts with one task you can complete on your own. Allow **15–30 minutes**
+    after preparation. These are planning estimates; feature setup and telemetry delays can take longer.
 
-    Each uses the same **concept, Try It, Verify** flow as the core steps, tracks in the same
-    progress store, and is included in the exported outcomes.
+    1. Choose a task below and open its quickstart instructions.
+    2. Confirm its prerequisites. Each guide explains setup if you did not run the core.
+    3. Complete the numbered steps and capture the stated evidence.
+    4. Open **Outcomes** to record your result and download your follow-up document.
 
-    To run one:
-
-    1. Pick the accelerator that matches the customer's priority.
-    2. Check its prerequisites are in place (noted on the page).
-    3. Work top to bottom and capture notes.
-    4. Export outcomes at the end (Walkthrough, Export).
+    Additional exercises and longer notebooks are optional extensions. You do not need to finish
+    them to complete the tactical task. App results share this deployment's progress record.
 
 accelerators:
   - id: acc_mcp
     title: "MCPs"
-    tagline: "Managed vs external MCP, UC grants, on-behalf-of identity, tool poisoning, and telemetry."
+    tagline: "Check the ALLOW / DENY logic of one MCP service policy."
+    duration_minutes: 25
+    entry_url: https://github.com/databricks-solutions/ai-governance/blob/main/accelerators/mcp-servers/QUICKSTART.md
+    prerequisites:
+      - "Access to an MCP Service and permission to list its tools."
+      - "A workshop schema, SQL compute, and permission to create a new SQL function."
+    quickstart_step_ids: [acc_mcp_service_tools, acc_mcp_policy_target, acc_mcp_policy]
     steps:
       - id: acc_mcp_two_kinds
         title: "Tell managed MCP from MCP Services"
@@ -121,12 +123,15 @@ accelerators:
       - id: acc_mcp_policy
         title: Write and verify a contextual policy
         where: this app
-        outcome: "Author and verify a contextual ALLOW / DENY / ASK service policy."
+        outcome: "Create a policy function and confirm ALLOW / DENY decisions for two synthetic tool-call events."
         concept: |
-          A service policy is a UC SQL function. It takes `event VARIANT` and returns ALLOW, DENY,
-          or ASK (ASK pauses for human approval, cached an hour). It runs ON CALL against the
-          request and ON RESULT against the response. Evaluation is fail-closed: an error means
-          DENY.
+          A service policy is a Unity Catalog SQL function. This task creates the function and
+          evaluates two synthetic tool-call events. Expect DENY for the configured denied tool and
+          ALLOW for the allowed tool. This proves the function's logic; it does not prove that a
+          service has the policy attached or that a live tool call is blocked.
+
+          Follow the linked quickstart for the numbered instructions. Attach and test a live
+          policy only as a separate extension with permission from the service owner.
 
           Two implementation details: the function is `to_variant_object(...)` (not `to_variant`,
           which does not exist), and VARIANT paths need casting (`event:context.tool.name::STRING`).
@@ -141,14 +146,11 @@ accelerators:
         verify:
           label: Verify DENY / ALLOW logic
           test: mcp_policy_enforcement
-        manual:
-          label: Attach the policy in the AI Gateway UI
-          deep_link: mcp_service
 
       - id: acc_mcp_readonly
-        title: Enforce read-only for coding agents
+        title: Review tools for a read-only policy
         where: this app
-        outcome: "Classify a service's tools read vs write to enforce read-only for coding agents."
+        outcome: "Classify advertised tool names as a starting point for a read-only policy review."
         concept: |
           The most-requested MCP control: keep coding-agent users to READ tools while humans keep
           write. Enforcement depends on the MCP kind.
@@ -159,8 +161,9 @@ accelerators:
           - **Managed UC-native endpoint**: not a securable, so no policy attaches. Read-only comes
             from exposing only read functions and from the UC grants on them.
 
-          This classifies the configured service's tools so you see what a read-only policy must
-          deny.
+          This classifies advertised tool names using heuristics. Review each tool's behavior and
+          permissions with its owner; names alone cannot prove a tool is read-only. This check does
+          not attach a policy or exercise a denied write.
         action:
           label: Classify the service's tools read vs write
           test: mcp_readonly_enforcement
@@ -218,7 +221,13 @@ accelerators:
 
   - id: acc_agent_registry
     title: "Agents"
-    tagline: "Register an agent as a governed UC asset, then version, own, trace, evaluate, and manage its lifecycle."
+    tagline: "Review the owner and versions of one registered agent."
+    duration_minutes: 15
+    entry_url: https://github.com/databricks-solutions/ai-governance/blob/main/accelerators/agent-registry/QUICKSTART.md
+    prerequisites:
+      - "One existing agent registered as a Unity Catalog model."
+      - "Permission to list registered models and read their versions."
+    quickstart_step_ids: [acc_agent_inventory, acc_agent_versions]
     steps:
       - id: acc_agent_inventory
         title: Inventory registered agents & tools
@@ -243,7 +252,7 @@ accelerators:
       - id: acc_agent_versions
         title: Confirm versioning & ownership
         where: this app
-        outcome: "Confirm each agent has an owner and a version history, not a one-off deploy."
+        outcome: "Record the owner and available version history of one registered model representing an agent."
         concept: |
           A one-off deploy is not a registered agent. Each agent should be a UC model with an
           owner and a version history, so it is reproducible and can roll back. This lists the
@@ -266,10 +275,11 @@ accelerators:
         where: this app
         outcome: "Check which controls (rate limits, guardrails, usage tracking) an agent endpoint actually carries."
         concept: |
-          A custom agent endpoint may lack the controls a model endpoint has: rate limits,
-          guardrails, usage tracking. Its service principal may not even be selectable in the
-          rate-limit UI. Where a control is missing, that agent's traffic is ungoverned. This
-          inspects agent-like endpoints and reports which controls each carries.
+          An agent endpoint's available controls can differ from a model service's controls.
+          This inspects endpoint configuration and reports the controls it finds. Endpoint-name
+          hints do not reliably identify every agent, and a missing reported control does not
+          establish that all agent traffic is ungoverned. Review the actual request path and
+          caller identity with its owner.
         action:
           label: Check limits/guardrails/usage tracking on agent endpoints
           test: agent_sp_attribution
@@ -296,7 +306,13 @@ accelerators:
 
   - id: acc_coding_agent
     title: "Coding"
-    tagline: "Route dev-agent traffic through the gateway, prove it lands there, attribute per developer, and prove the 429 bites. Pending: smart routing and service policies are in preview - park those two steps until public preview."
+    tagline: "Verify the route and developer identity of one coding-agent request."
+    duration_minutes: 20
+    entry_url: https://github.com/databricks-solutions/ai-governance/blob/main/accelerators/coding-agents/QUICKSTART.md
+    prerequisites:
+      - "One coding client already configured to use a governed model service."
+      - "Permission to query system.ai_gateway.usage, with recent traffic available."
+    quickstart_step_ids: [acc_coding_route_check, acc_coding_attribution]
     steps:
       - id: acc_coding_route
         title: Route coding-agent traffic through the Gateway
@@ -372,41 +388,47 @@ accelerators:
       - id: acc_coding_attribution
         title: "Attribute spend per developer"
         where: this app
-        outcome: "Attribute coding-agent spend and usage per developer with no tagging required."
+        outcome: "Review recorded coding-client usage and the requester identity for one developer."
         concept: |
-          Coding agents identify themselves in `user_agent` (`claude-cli/...`, `ucode/...`,
-          `cursor/...`), so traffic attributes per developer with no tagging. This is the
-          governance win for this surface: spend and usage roll up to a real person.
+          The usage query uses `user_agent` to recognize common coding clients and `requester`
+          to identify the caller. Review the target service, client, and recent request window.
+          A shared service principal identifies that shared caller; it does not establish which
+          individual developer sent the request. This check reports usage, not a billed dollar
+          amount for that individual request.
         action:
           label: Check coding-agent usage & attribution
           test: coding_agent_usage
       - id: acc_coding_path_coverage
         title: "Check controls fire on the agent's path"
         where: this app
-        outcome: "Check whether guardrails and limits fire on the provider-native path coding agents use."
+        outcome: "Compare observed guardrail responses on the two configured API paths."
         concept: |
-          Guardrails and rate limits are reliably enforced on the OpenAI-compatible chat path
-          (`/ai-gateway/mlflow/v1/chat/completions`). Coding agents often call the provider-native
-          path (`/ai-gateway/anthropic/v1/messages`). Whether the same controls fire there is
-          account- and version-dependent, and a control that silently does not fire on the path a
-          client uses is the most dangerous gap.
+          Coding clients can use the OpenAI-compatible chat path
+          (`/ai-gateway/mlflow/v1/chat/completions`) or the provider-native path
+          (`/ai-gateway/anthropic/v1/messages`). Confirm the configured service and controls support
+          the path before testing. This sends the same guardrail probe to both supported paths.
 
-          This probes the same guardrail-triggering prompt on both paths and compares. Treat it as
-          a diagnostic for the account, not a promise.
+          Record the response from each. A failed login or unsupported model is not a guardrail
+          block. This probe does not exercise rate-limit enforcement.
         action:
           label: Compare guardrail coverage across both gateway paths
           test: path_coverage_check
       - id: acc_coding_rate_limit
         title: Prove the rate limit bites (HTTP 429)
         where: AI Gateway UI
-        outcome: "Prove a per-user rate limit throttles a coding agent with HTTP 429."
+        outcome: "Record whether a controlled burst receives an HTTP 429 from the intended service and caller identity."
         concept: |
-          A rate limit is the hard cost control: an exceeded limit returns HTTP 429 at once, unlike
-          a budget alert, which does not block. Set a low per-user limit in the AI Gateway UI, then
-          send a burst and watch it throttle.
+          Rate limits control request or token throughput. Requests can briefly burst above the
+          configured rate, so a configured limit is not an exact immediate ceiling on spend.
+          A rejected request returns HTTP 429. Review the
+          [rate-limit behavior](https://docs.databricks.com/aws/en/ai-gateway/rate-limits).
 
-          Two things to expect: rate-limit changes can take up to ~1-2 hours to take effect, and the
-          limit must apply to the caller's identity (or be endpoint-wide) to trip.
+          Use a dedicated test service and a limit that applies to this check's caller identity.
+          Record the original configuration, allow changes to propagate, then send the small
+          controlled burst. Restore the original setting afterward. This app probe runs as the
+          app identity; it does not establish that a developer's client received the same result.
+          Budget configuration can separately support alerts and Block usage where available;
+          inspect the actual account settings before making either claim.
         manual:
           label: Set a low per-user rate limit on the endpoint
           deep_link: model_service
@@ -424,34 +446,39 @@ accelerators:
         manual:
           label: Set the approved-model list for coding agents
       - id: acc_coding_readonly_mcp
-        title: Keep coding agents read-only on MCP
+        title: Review MCP tools for a coding-agent policy
         where: this app
-        outcome: "Classify MCP tools read vs write to keep coding agents read-only."
+        outcome: "Review name-based tool classifications before designing a read-only policy."
         concept: |
           Coding agents that also call MCP tools should be held to read tools while humans keep
-          write. Classify the service's tools read vs write so you see what a read-only policy for
-          the coding-agent identity must deny.
+          write. Classify the service's advertised tool names, then inspect the tool descriptions
+          and actual behavior with their owner. This heuristic classification does not prove
+          read-only enforcement or a live denied write.
         action:
           label: Classify the service's tools read vs write
           test: mcp_readonly_enforcement
 
   - id: acc_external_provider
     title: "Providers"
-    tagline: "Bring an outside provider (Bedrock, OpenAI, Anthropic) under governance: add it, secure its credentials, bind it, migrate and attribute its traffic, read its cost, ban it, or fail it over."
+    tagline: "Review one external-provider route and its credential references."
+    duration_minutes: 20
+    entry_url: https://github.com/databricks-solutions/ai-governance/blob/main/accelerators/external-providers/QUICKSTART.md
+    prerequisites:
+      - "One existing external-provider route and permission to inspect its configuration."
+      - "A secret-backed provider credential configured by the route owner."
+    quickstart_step_ids: [acc_ext_route, acc_ext_secrets]
     steps:
       - id: acc_ext_route
-        title: Route a provider through the Gateway
+        title: Review an existing provider route
         where: AI Gateway UI
-        outcome: "Route Bedrock/OpenAI/Anthropic through a governed endpoint so they inherit limits, guardrails, and logging."
+        outcome: "Identify one existing route and manually confirm its configured external provider."
         concept: |
-          Register Bedrock / OpenAI / Anthropic as external models behind a governed endpoint, with
-          business-relevant tags, so they inherit the same limits, guardrails, and logging.
-
-          For Anthropic, the OAuth-relay path connects a Claude subscription without storing a
-          long-lived key: the gateway relays a short-lived token. Prefer it where available.
-          Otherwise the key goes in a secret (next step).
+          Start with one provider route whose name the owner has supplied. The discovery check
+          matches endpoint names, so its result is a hint. Open the route and confirm its actual
+          provider and backend before recording completion. Follow the quickstart's numbered
+          review; creating a new provider route requires separate credential and network setup.
         manual:
-          label: Add an external-model endpoint in the workspace
+          label: Open serving routes and inspect the target provider configuration
           deep_link: serving_endpoint
         verify:
           label: Find external-provider routes on this workspace
@@ -459,12 +486,13 @@ accelerators:
       - id: acc_ext_secrets
         title: "Confirm credentials live in secrets"
         where: this app
-        outcome: "Confirm provider keys are stored as secrets, never inline."
+        outcome: "Record secret references in the credential fields inspected for one provider route."
         concept: |
           A provider key pasted into config is the first pitfall the guide calls out. Store it in a
           Databricks secret scope and reference it as `{{secrets/<scope>/<key>}}`, so a read of the
           endpoint returns the reference, never the value. This lists the secret scopes and checks
-          which external-model endpoints reference a secret.
+          which external-model endpoints reference a secret. A reference anywhere in a config is
+          only a discovery hint: inspect the intended credential fields before confirming them.
         action:
           label: Check provider keys are stored as secrets
           test: provider_secret_readiness
@@ -524,7 +552,13 @@ accelerators:
 
   - id: acc_policies_guardrails
     title: "Policies"
-    tagline: "Mask vs block, how a block is delivered, path coverage, effectiveness benchmarking, prompt-injection, groundedness, and custom per-use-case policies."
+    tagline: "Compare PII masking and blocking on one workshop model service."
+    duration_minutes: 25
+    entry_url: https://github.com/databricks-solutions/ai-governance/blob/main/accelerators/policies-and-guardrails/QUICKSTART.md
+    prerequisites:
+      - "One dedicated model service with PII guardrails available."
+      - "Permission to change its guardrail behavior and send two synthetic prompts."
+    quickstart_step_ids: [acc_pg_mask_vs_block, acc_pg_block_shape]
     steps:
       - id: acc_pg_mask_vs_block
         title: "Compare mask vs block"
@@ -541,7 +575,7 @@ accelerators:
       - id: acc_pg_block_shape
         title: "See how a block is delivered"
         where: this app
-        outcome: "See how a block is delivered (4xx vs HTTP 200 + reason) and that evaluation is fail-closed."
+        outcome: "Record a guardrail-specific block response and distinguish it from authentication or service errors."
         concept: |
           A block comes back two ways: a 4xx error, or HTTP 200 with a refusal reason. It matters
           for coding agents: they resend conversation history, so a 4xx block on one turn can
@@ -549,26 +583,25 @@ accelerators:
           fix returns 200 + a reason so the client can continue. This reports which shape your
           account returns.
 
-          Either way, evaluation is fail-closed: if a policy or guardrail errors while evaluating,
-          the gateway returns DENY, never a silent allow.
+          A block response alone does not prove fail-closed behavior during an evaluation error.
+          Do not count an authentication failure, timeout, or missing service as a guardrail block.
         action:
           label: Send a blocked prompt and report the block shape
           test: guardrail_block_shape
       - id: acc_pg_path_coverage
-        title: "Check the guardrail fires on every path"
+        title: "Compare two guardrail request paths"
         where: this app
-        outcome: "Check the guardrail fires on every gateway path, not just the OpenAI-compatible one."
+        outcome: "Compare responses to one guardrail probe on the two configured API paths."
         concept: |
-          A guardrail is only as good as its coverage. Controls are reliably enforced on the
-          OpenAI-compatible chat path. Whether they also fire on the provider-native path coding
-          agents use is account- and version-dependent. This probes the same guardrail-triggering
-          prompt on both paths and compares. A silent gap means the guardrail does not cover the
-          traffic you care about.
+          Confirm which API paths your service and guardrail configuration support. This probes
+          the same synthetic prompt on two paths and compares the responses. Record the service,
+          path, and observed behavior; do not treat authentication or unsupported-model errors as
+          guardrail blocks. Two probes do not establish coverage for every client or prompt.
         action:
           label: Compare guardrail coverage across both gateway paths
           test: path_coverage_check
       - id: acc_pg_effectiveness
-        title: "Measure guardrail effectiveness"
+        title: "Check readiness for a guardrail benchmark"
         where: this app
         outcome: "Confirm the payloads and telemetry a guardrail benchmark and red-team review need are present."
         concept: |
@@ -625,7 +658,13 @@ accelerators:
 
   - id: acc_skills
     title: "Skills"
-    tagline: "Build, govern, and deploy Agent Skills in Genie Code: a runtime allowlist and a tiered registry."
+    tagline: "Create and try one small instruction skill in Genie Code."
+    duration_minutes: 20
+    entry_url: https://github.com/databricks-solutions/ai-governance/blob/main/accelerators/skills/QUICKSTART.md
+    prerequisites:
+      - "Genie Code with Agent Skills available in your workspace."
+      - "Permission to create and remove a skill in your own workspace home."
+    quickstart_step_ids: [acc_skills_create, acc_skills_verify]
     steps:
       - id: acc_skills_what
         title: "Understand Agent Skills & the three layers"
@@ -634,7 +673,9 @@ accelerators:
         concept: |
           An Agent Skill is a markdown file (instructions plus a couple of examples) that teaches the
           Databricks Assistant / Genie Code a new capability. It lives in `~/.assistant/skills/` and
-          shows up under Assistant, Settings, Agent Skills.
+          appears under Genie Code, Customizations, Skills where that feature is available.
+          Unity Catalog Skills (`catalog.schema.skill`) are a separate product surface; this task
+          does not register a Unity Catalog Skill.
 
           Genie Code takes instructions from three layers, personal to org-wide:
 
@@ -658,26 +699,35 @@ accelerators:
           label: Search the registry for an existing skill before building
       - id: acc_skills_create
         title: Build and place a minimal skill
-        where: notebook
-        outcome: "Build a minimal skill and place it in the workspace allowlist."
+        where: Genie Code Customizations
+        outcome: "Create workshop-plain-summary as a personal SKILL.md in your workspace home."
         concept: |
-          Write a small skill file (a title, a few lines of instruction, two worked examples) and
-          drop it in `~/.assistant/skills/`. Keep it narrow: one capability done well beats a
-          catch-all. `example_skill.md` is a governance-relevant starting point (a Unity Catalog
-          query helper) you can adapt.
+          Open Genie Code, **Customizations → Skills → New**. Create the workspace file
+          `/Users/<username>/.assistant/skills/workshop-plain-summary/SKILL.md`, replacing
+          `<username>` with your workspace username. Use the quickstart's complete example,
+          including YAML frontmatter with `name: workshop-plain-summary` and its description.
+          Create this in the workspace editor, not on notebook compute. The folder name must
+          match the frontmatter name. Custom skill folders are also supported through Genie Code
+          customizations; record the location if you use one.
+
+          See the [official skill format](https://docs.databricks.com/aws/en/genie-code/skills).
         manual:
-          label: Create a skill .md and save it under ~/.assistant/skills/
+          label: Create workshop-plain-summary/SKILL.md in your workspace home
       - id: acc_skills_verify
-        title: "Prove the skills allowlist"
-        where: Assistant settings
-        outcome: "Prove the skills folder is a runtime allowlist - in it is invokable, out of it is not."
+        title: "Load and try the skill"
+        where: Genie Code Customizations
+        outcome: "Confirm workshop-plain-summary appears in Genie Code and follows its example in a fresh conversation."
         concept: |
-          Open Assistant, Settings, Agent Skills and confirm your skill appears. The governance
-          point: a skill in the folder is invokable. A skill not in the folder cannot be called, no
-          matter how a user prompts. The folder is the allowlist, enforced at runtime. Move a skill
-          out, refresh, and watch it become uninvokable.
+          Open Genie Code, **Customizations → Skills** and confirm `workshop-plain-summary`
+          appears. Start a fresh conversation and ask: `Use workshop-plain-summary. A guardrail
+          blocked the synthetic test prompt. Audit records have not appeared yet.` Record the
+          response and check its Goal, Evidence, and Next action bullets against the quickstart.
+
+          Skill loading is an instruction-discovery mechanism. It does not replace Unity Catalog
+          permissions or prevent a user from typing similar instructions directly. Removing a skill
+          from discovery does not prove that the model cannot perform the same behavior.
         manual:
-          label: Confirm the skill in Agent Skills settings; test in-allowlist vs removed
+          label: Confirm workshop-plain-summary in Customizations → Skills and run its example
       - id: acc_skills_tier
         title: Classify the skill into a tier and register it
         where: reference
@@ -702,7 +752,7 @@ accelerators:
           Skills live in one Git repo (`/tier1`, `/tier2`, `/tier3`, and a `registry.yaml` manifest),
           governed by the tools engineers already trust. Promotion is a pull request: CI runs lint,
           secret scan, and the eval suite. CODEOWNERS routes the right steward. Merge means
-          published, so there is no path to users that skips the gates. A GitHub Action then syncs
+          published through this workflow. Administrators must separately control other publishing paths. A GitHub Action then syncs
           merged skills to workspaces (Tier 2 to its domain workspace, Tier 3 everywhere). The full
           framework repo is at `accelerators/skills/skills-collaboration-framework/`.
       - id: acc_skills_eval

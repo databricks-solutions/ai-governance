@@ -1,40 +1,21 @@
-# Accelerator - Agent Skills
+# Skills accelerator
 
-Build, govern, and deploy Agent Skills in Genie Code as a runtime allowlist and tiered registry. A ~3-hour deep dive that transforms ad-hoc prompt instructions into registered, versioned, security-reviewed skills with owners, data scope, and evals.
+**[Start the tactical task: Create and try one small instruction skill](QUICKSTART.md)**
 
-Agent Skills are markdown files in `~/.assistant/skills/` that extend the Databricks Assistant with custom instructions and examples. The **allowlist is the governance enforcement point** - what's in the folder is invokable; what's not, isn't. This is hard enforcement: no admin can override, no user can circumvent. Tier 1 (personal) stays zero-friction so teams don't route around governance; friction scales with risk as you move to Tier 2 (peer-reviewed, limited data scope) and Tier 3 (security-reviewed, full audit, regulated data).
+Allow about 20 minutes after preparation. The quickstart supplies prerequisites, numbered steps, expected evidence, troubleshooting, and cleanup. You can complete it with or without the workshop app.
 
-## What you'll prove
+The task creates a personal instruction skill and checks discovery and example behavior in Genie Code. Skill files do not grant data access or prevent equivalent instructions from a user. Unity Catalog Skills (`catalog.schema.skill`) are a separate product surface from local instruction files.
 
-Understand the three-layer instruction model (user instructions, workspace instructions, Agent Skills) and the allowlist enforcement point · build and place a minimal skill in `~/.assistant/skills/` · verify it loads in the Agent Skills settings and test the allowlist · classify it into a tier + write a registry.yaml entry · understand the GitHub PR-gate workflow (lint, secret scan, eval suite) · build a minimal eval with golden Q&A + LLM judge · understand data classification and secret-scan gates · understand deployment via GitHub Action import-dir and retirement.
+## Optional extensions
 
-## Notebooks in this folder
+These longer exercises have separate setup and run time. They are not required to finish the tactical task.
 
-| Notebook | What it is |
+| Material | Purpose |
 |---|---|
-| [`build_a_skill.py`](build_a_skill.py) | Hands-on lab: scaffold a skill.md, write a registry.yaml entry, run a minimal eval (3–5 golden Q&A scored by an LLM-as-judge), and a simple secret-scan over the skill text. |
+| [build_a_skill.py](build_a_skill.py) | Longer scaffolding, registry, evaluation, and secret-scan lab. Its file-write cells can target notebook compute storage; a successful write does not prove workspace skill discovery. |
+| [example_skill.md](example_skill.md) | A sample instruction file to adapt. |
+| [skills-collaboration-framework](skills-collaboration-framework/README.md) | Example promotion, review, and synchronization workflow. Review it for your organization before adoption. |
 
-## The production framework (included)
+## Record the result
 
-This accelerator includes the real, batteries-included implementation at
-[`skills-collaboration-framework/`](skills-collaboration-framework) - a full copy, no submodule to
-init. It ships the tiered registry (`tier1/`, `tier2/`, `tier3/`, `config/registry.yaml`), the CI
-gates (`scripts/lint-and-scan.sh`, `validate-meta.sh`, `run-skill-tests.sh`, `ai-review.sh`), the
-allowlist sync (`scripts/sync-skills.sh`), ownership-health tooling, and a
-[`docs/demo-runbook.md`](skills-collaboration-framework/docs/demo-runbook.md). Copy it into your
-own Git repo and open a PR to watch the gates fire - that is the non-app, production route. The
-notebook below is the lightweight hands-on primer that teaches the same concepts before you adopt
-the framework.
-
-## Prerequisites
-
-- A SQL warehouse and an existing Unity Catalog catalog + schema.
-- Write permission to create files in your home directory (`~/.assistant/skills/`).
-- Access to a Databricks foundation-model endpoint for the eval step.
-- Basic familiarity with YAML and markdown.
-
-## How to run
-
-Clone this repo into Databricks (Repos or **Workspace → Import**), open `build_a_skill.py`, set the widgets at the top to your workspace, and run top to bottom. The skill creation and eval steps make workspace changes; everything else is read-only.
-
-The `example_skill.md` file shows a real Agent Skill that queries Unity Catalog. Adapt it to your domain and iterate through the lab.
+Follow the quickstart’s stopping point. In the app, open **Outcomes**, record what the evidence shows, and download your results. Without the app, save notebook outputs and a short list of unresolved actions. Do not mark an outcome complete based only on a green configuration or readiness check.

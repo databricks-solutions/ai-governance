@@ -22,6 +22,22 @@ cd "$(dirname "$0")"
 
 entry="dist/index.html"
 
+# Ship the canonical customer guides with the app. Keeping these inside dist also lets a
+# prebuilt frontend deploy without GitHub access or a second documentation source to edit.
+sync_guides() {
+  for topic in mcp-servers agent-registry coding-agents external-providers policies-and-guardrails skills; do
+    source_guide="../../accelerators/$topic/QUICKSTART.md"
+    target_guide="dist/quickstarts/$topic/QUICKSTART.md"
+    if [[ -f "$source_guide" ]]; then
+      mkdir -p "dist/quickstarts/$topic"
+      cp "$source_guide" "$target_guide"
+    elif [[ ! -f "$target_guide" ]]; then
+      echo "Missing $source_guide. Build from the full repository or supply a complete prebuilt dist/." >&2
+      exit 1
+    fi
+  done
+}
+
 newest_src() {
   # Newest mtime among real inputs. package.json/lock included: a dependency bump must
   # invalidate dist even when no .tsx changed.
@@ -31,6 +47,7 @@ newest_src() {
 
 if [[ "${FRONTEND_FORCE_BUILD:-0}" != "1" && -f "$entry" ]] && [[ -z "$(newest_src)" ]]; then
   echo "frontend: dist/ is current (no source newer than $entry) - skipping build."
+  sync_guides
   exit 0
 fi
 
@@ -61,3 +78,4 @@ MSG
 fi
 
 npm run build
+sync_guides

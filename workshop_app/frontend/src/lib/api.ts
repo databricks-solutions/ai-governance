@@ -17,6 +17,8 @@ export interface Step {
   tier?: "mandatory" | "recommended" | "optional";
   /** Where the action runs, e.g. "this app", "AI Gateway UI", "Account console". */
   where?: string;
+  stage?: "preparation" | "core" | "extension";
+  duration_minutes?: number;
   /** Preview outcome - shown with a "Coming soon" badge, no Try-It yet. */
   coming_soon?: boolean;
   concept?: string;
@@ -35,6 +37,11 @@ export interface Pillar {
   title: string;
   tagline: string;
   steps: Step[];
+  duration_minutes?: number;
+  entry_url?: string;
+  prerequisites?: string[];
+  quickstart_step_ids?: string[];
+  quickstart_body?: string;
 }
 export interface DeployStep {
   do: string;
@@ -48,11 +55,12 @@ export interface DeployGuide {
   footer?: string;
 }
 export interface Workshop {
-  intro: { title: string; body: string; deploy?: DeployGuide };
+  intro: { title: string; body: string; deploy?: DeployGuide; guide?: string };
   pillars: Pillar[];
 }
 
 export interface TestResult {
+  check_kind?: string;
   ok: boolean;
   // 'action_required' means the test ran but proved nothing yet (a guided UI step, or a
   // telemetry query with no data). Rendered amber, never as a pass.
@@ -129,6 +137,20 @@ export interface Accelerators {
   accelerators: Pillar[]; // same shape as a pillar (id/title/tagline/steps)
 }
 
+export interface WorkshopScope {
+  accelerator_ids: string[];
+  extension_ids: string[];
+}
+
+export function scopedSteps(group: Pillar, progress: ProgressMap, scope?: WorkshopScope): Step[] {
+  return group.steps.filter((s) => {
+    const saved = progress[s.id];
+    const touched = saved && (saved.outcome || saved.poc || saved.notes || saved.status !== "not_started");
+    const primary = group.quickstart_step_ids ? group.quickstart_step_ids.includes(s.id) : s.stage !== "extension";
+    return primary || touched || scope?.extension_ids.includes(s.id);
+  });
+}
+
 export interface PrereqItem {
   id: string;
   item: string;
@@ -159,6 +181,15 @@ export interface Prerequisites {
 }
 
 export const api = {
+  storage: () => fetch("/api/progress/storage").then((r) => j<{ state: string; last_saved_at: string | null }>(r)),
+  retryStorage: () => fetch("/api/progress/storage/retry", { method: "POST" }).then((r) => j<{ state: string; last_saved_at: string | null }>(r)),
+  setNotes: (body: { step_id: string; pillar_id: string; notes: string }) => fetch("/api/notes", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }).then((r) => j<{ ok: boolean }>(r)),
+  scope: () => fetch("/api/scope").then((r) => j<WorkshopScope>(r)),
+  setScope: (scope: WorkshopScope) => fetch("/api/scope", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(scope),
+  }).then((r) => j<WorkshopScope>(r)),
   workshop: () => fetch("/api/workshop").then((r) => j<Workshop>(r)),
   accelerators: () => fetch("/api/accelerators").then((r) => j<Accelerators>(r)),
   faq: () => fetch("/api/faq").then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status))))),

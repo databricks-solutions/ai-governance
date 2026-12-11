@@ -1,44 +1,21 @@
-# Accelerator - MCP Servers
+# MCPs accelerator
 
-Managed vs external MCP, UC permissions, on-behalf-of identity, and service policies. A ~3-hour
-deep dive on the single most-requested MCP control: read-only enforcement for coding-agent users
-while humans keep write.
+**[Start the tactical task: Check one policy function’s decisions](QUICKSTART.md)**
 
-Two different things are both called "MCP" on Databricks, and which one you use decides what you
-can govern:
+Allow about 25 minutes after preparation. The quickstart supplies prerequisites, numbered steps, expected evidence, troubleshooting, and cleanup. You can complete it with or without the workshop app.
 
-- **Managed (UC-native) endpoints** - `/api/2.0/mcp/functions|genie|sql|ai-search`. Expose Unity
-  Catalog objects as tools; governed by authentication + UC grants. **Not** `MCP_SERVICE`
-  securables, so service policies cannot attach.
-- **MCP Services** - `/ai-gateway/mcp-services/<catalog>.<schema>.<name>`. Real UC securables (the
-  provided `system.ai.*` services plus any external/custom server you register). These get UC
-  grants **and** service policies (ALLOW / DENY / ASK).
+The task creates one new SQL function and evaluates synthetic tool-call events. It does not attach a policy or prove live enforcement. A provided service may expose only read tools.
 
-## What you'll prove
+## Optional extensions
 
-Inventory MCP services · list managed-endpoint tools · list an MCP Service's tools · read who is
-granted `EXECUTE` · prove on-behalf-of identity · confirm a policy can attach · write and verify a
-DENY/ALLOW policy · classify tools read vs write for read-only enforcement · check external-MCP
-readiness · scan tool metadata for poisoning · read MCP telemetry.
+These longer exercises have separate setup and run time. They are not required to finish the tactical task.
 
-## Notebooks in this folder
-
-| Notebook | What it is |
+| Material | Purpose |
 |---|---|
-| [`reference_queries.py`](reference_queries.py) | The app's checks for all 11 steps, one section each - runnable without the app. |
-| [`managed_mcp.py`](managed_mcp.py) | Deep dive: publish a UC function and call it as an MCP tool through the managed endpoint. |
-| [`function_calling.py`](function_calling.py) | Deep dive: Unity Catalog functions as governed tools (function calling). |
+| [reference_queries.py](reference_queries.py) | Tool inventory, grants, identity, policy logic, classification, and telemetry checks. Use only the sections named by the quickstart. |
+| [managed_mcp.py](managed_mcp.py) | Publish a Unity Catalog function and call it through a managed MCP endpoint. |
+| [function_calling.py](function_calling.py) | Use governed Unity Catalog functions as model tools. |
 
-## Prerequisites
+## Record the result
 
-- A SQL warehouse and an existing Unity Catalog catalog + schema (for the policy function).
-- `SELECT` on `system.ai_gateway` (an account/metastore admin grant) for the telemetry step.
-- An `MCP_SERVICE` securable to point the policy/OBO steps at - a provided `system.ai.*` service
-  or an external one you register. Availability differs per workspace; run Step 1 to see what's
-  registered. Some services (e.g. `system.ai.atlassian`) need per-user OAuth consent first.
-
-## How to run
-
-Clone this repo into Databricks (Repos or **Workspace → Import**), open a notebook, set the
-widgets at the top to your workspace, and run top to bottom. Nothing here needs the workshop app
-deployed.
+Follow the quickstart’s stopping point. In the app, open **Outcomes**, record what the evidence shows, and download your results. Without the app, save notebook outputs and a short list of unresolved actions. Do not mark an outcome complete based only on a green configuration or readiness check.

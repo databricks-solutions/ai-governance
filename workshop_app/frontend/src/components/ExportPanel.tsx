@@ -27,9 +27,8 @@ export default function ExportPanel() {
         <h3 className="font-semibold text-navy">Export the POC doc</h3>
       </div>
       <p className="mb-4 text-sm leading-relaxed text-muted">
-        Generate the POC doc that takes this workshop to production - contacts, scope and success
-        criteria, and a tasks-and-timeline punch list filled from everything flagged
-        <span className="font-semibold text-navy"> Add to POC</span> plus any step left incomplete.
+        Generate a proof of concept (POC) document with scope, confirmed outcomes, and next actions from the selected activities. It includes items flagged
+        <span className="font-semibold text-navy"> Add to POC</span> plus selected activities left incomplete. Save evidence notes before exporting.
         Plus the machine-readable outcomes file.
       </p>
       <div className="flex flex-wrap gap-3">

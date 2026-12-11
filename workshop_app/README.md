@@ -1,221 +1,115 @@
-# AI Governance Workshop - Customer App
+# AI Governance Workshop app
 
-A customer-facing, guided workshop app for standing up a **governed AI control plane** on a
-Databricks workspace and proving it works live. It's organized around three pillars -
-**Choice · Cost · Control** - and every step has a **concept**, a **Try It** action that
-exercises the control against the connected workspace, and a **Verify** step that proves it
-fired. Progress is tracked per team in a JSON file on a Unity Catalog volume, so a room can
-pause and resume with no database to provision.
+[**Start here: customer walkthrough**](START_HERE.md)
 
-React + FastAPI Databricks App, deployed from one Asset Bundle, driven entirely by a single
-config file so it runs on any customer workspace.
+The customer walkthrough covers preparation, setup, readiness, Control → Choice → Cost, results, resume, and cleanup. Use it to run the workshop independently. The core takes 120 minutes after preparation, including introduction and closeout. Optional tactical quickstarts take separate time.
 
-## Structure
+This app uses React and FastAPI. The notebook route reuses its instructions and checks without deploying the app. Read the [notebook walkthrough](../reference/README.md) to choose that route.
 
-```
-workshop_app/
-  config/
-    workshop.yaml     ← the ONE file a customer edits (warehouse, catalog, endpoints, mcp, project)
-    steps.yaml        ← the guidebook: intro + pillars/steps (concept / try-it / verify)
-  server/             FastAPI backend
-    tests_registry.py ← the executable governance tests
-    workspace_sql.py  ← SQL against the workspace warehouse (system tables, inference tables)
-    store.py          ← progress store: one JSON file on a UC volume (in-memory + write-through)
-    deep_links.py     ← links into the workspace UI for manual steps
-    routes/workshop.py
-  frontend/           React + Vite + Tailwind (Databricks design system)
-  databricks.yml      Asset Bundle: app (command + env) + UC schema + progress volume + grants
-```
+## Deployment
 
-## What each pillar covers
-
-- **Choice** - open, multi-AI ecosystem: connect, discover the model surface, and register
-  agents, tools, and MCP servers as first-class Unity Catalog assets.
-- **Cost** - intelligent cost controls: see the cost impact of routing between models (a
-  routing-agent example plugs in here), set budgets and hard spend caps, tag for cost
-  attribution, and query usage/cost by project.
-- **Control** - agent-aware data + AI governance: create a governed endpoint, apply guardrails
-  on a model service, attach a contextual policy to an MCP service (allow reads, deny writes),
-  govern coding-agent traffic, and get end-to-end observability - scan the audit log for denied
-  calls and leaked secrets, and open traces.
-
-The governance tests run as FastAPI endpoints, so each step's **Try It** button runs a real
-check (list endpoints, create/verify a governed endpoint, query system/inference tables, create
-an MCP policy function, etc.).
-
-## Accelerators (optional add-ons)
-
-Beyond the core workshop, six optional **~2-hour accelerators** each get their own page (same
-concept → Try It → Verify flow), driven by `config/accelerators.yaml`:
-
-Each accelerator is **additive** to the core - it only covers what the core does not. IDs are
-stable (`acc_*`), so saved progress and the outcomes export resolve them across deploys.
-
-- **MCPs** - managed vs external MCP, UC grants, on-behalf-of identity, tool poisoning, telemetry.
-- **Agents** - register, version, own, trace, evaluate, and manage an agent's lifecycle.
-- **Coding** - route dev-agent traffic through the Gateway, add **smart routing** and
-  **Omnigent** above the harness, prove it lands there, and attribute per developer.
-- **Providers** - everything specific to an outside provider (Bedrock/OpenAI/Anthropic):
-  add it, secure its credentials, bind it, migrate + attribute it, verify its cost, ban/fail it over.
-- **Policies** - mask vs block, block delivery, path coverage, effectiveness benchmarking,
-  prompt-injection, groundedness, custom per-use-case policies.
-- **Skills** - build, govern, and deploy Agent Skills in Genie Code with registry control.
-
-Run the one that matches the customer's priority (the accelerator overview and links live on
-the in-app **Walkthrough** page). Accelerator progress is tracked in the same volume-backed
-store and included in the exported outcomes, so anything you run shows up in the report.
-
-## Deploy on a customer workspace
-
-It's a plain Databricks Asset Bundle - **no shell script**. Two standard commands:
+Install the Databricks CLI and Node.js/npm. Authenticate with a named profile for your intended workspace. Replace every `<placeholder>`, including angle brackets, in these examples. Run from `workshop_app/`:
 
 ```bash
-# 1. Deploy: builds the frontend, creates the schema + progress volume, creates the app, and
-#    grants the app's service principal on the schema/volume - all in one pass.
-databricks bundle deploy -t dev -p <profile> \
-  --var="warehouse_id=<id>" --var="catalog=<uc-catalog>"
+databricks auth login --host <workspace-url> --profile <profile>
+databricks current-user me --profile <profile>
+databricks warehouses list --profile <profile>
 
-# 2. Start (or restart) the app. Databricks requires a separate run to start app compute -
-#    a deploy alone does not start it.
-databricks bundle run ai_governance_workshop_app -t dev -p <profile>
+databricks bundle deploy -t dev --profile <profile> \
+  --var="warehouse_id=<warehouse-id>" --var="catalog=<catalog>" \
+  --var="schema=<workshop-schema>" --var="workshop_group=<workshop-group>" \
+  --var="app_name=<workshop-app>"
+
+databricks bundle run ai_governance_workshop_app -t dev --profile <profile> \
+  --var="warehouse_id=<warehouse-id>" --var="catalog=<catalog>" \
+  --var="schema=<workshop-schema>" --var="workshop_group=<workshop-group>" \
+  --var="app_name=<workshop-app>"
 ```
 
-**Prereqs:** Databricks CLI authenticated to the workspace, a running SQL warehouse, an
-existing Unity Catalog catalog, and Node (the bundle builds the frontend for you on deploy).
+Use the same variables on deploy and run. Choose a dedicated schema. The catalog must already exist. Choose a unique app name using lowercase letters, digits, and hyphens, at most 30 characters. Keep it unchanged when updating the same deployment. For an existing deployment, explicitly pass its current name to avoid renaming it. Use the separate `rehearsal` target for disposable validation.
 
-`warehouse_id` is **required** (no default), so a missing one fails immediately rather than
-deploying an app that fails every step in front of the customer. `catalog` and `schema` carry
-defaults (`uaigw_fe` / `workshop`) that point at our internal hosted instance - **on a customer
-workspace always pass `--var="catalog=<your-catalog>"`**, since `uaigw_fe` will not exist there.
-Optional overrides: `--var="workshop_group=<group>"` (who gets `CAN_USE` on the app; default
-`users`), `--var="schema=<name>"`, `--var="progress_volume=<name>"`. Both commands are idempotent
-- re-run them any time.
+The bundle builds the frontend, creates the schema and progress volume, creates the app, grants its schema privileges, and grants the workshop group CAN_USE on the app. The separate run command starts app compute. Review [databricks.yml](databricks.yml) before deployment, particularly the schema privileges and app access group.
 
-**How it's fully declarative.** The app receives its `catalog`/`schema`/`warehouse_id` as env
-straight from the bundle variables (`apps.*.config.env` in `databricks.yml`), so there's no
-config file to pin and the bundle is the single source of truth. The schema `grants` reference
-`${resources.apps.….service_principal_client_id}`, so Terraform creates the app, reads its
-service principal, and applies the grant in one `bundle deploy` - the old two-pass deploy is
-gone. The frontend build runs as the bundle's `artifacts` step.
+| Variable | Purpose |
+|---|---|
+| `app_name` | Unique app name; development defaults to a name derived from your user identity. Pass a short explicit name when needed |
+| `warehouse_id` | Required warehouse ID; copy from the warehouse's Connection details or CLI list |
+| `catalog` | Required existing Unity Catalog catalog; no default |
+| `schema` | Dedicated workshop schema; default `workshop` |
+| `workshop_group` | Existing group allowed to open the app; default `users` |
+| `progress_volume` | Progress volume name; default `workshop_state` |
 
-App URL: `https://ai-governance-workshop-<workspace-id>.<region>.databricksapps.com`.
-`GET /api/health` returns `{"status":"ok"}`, or `misconfigured` naming exactly what is unset.
+Review model names, guardrail examples, project tags, and optional routing settings in [config/workshop.yaml](config/workshop.yaml). Deployed catalog/schema/warehouse values come from bundle environment variables. Edit `workshop.yaml` for deployment; `workshop.local.yaml` is a local development override.
 
-> **Local development** points the app at a workspace without the bundle - set
-> `DATABRICKS_WAREHOUSE_ID`, `WORKSHOP_CATALOG`, and `WORKSHOP_SCHEMA` in the environment (or
-> a `config/workshop.local.yaml` override). See the Local development section below.
+## The one manual step: two system grants (account admin)
 
-> **Lockfile.** `frontend/package-lock.json` is committed and complete, so `npm ci` gives a
-> reproducible build. If your environment routes package installs through a private registry
-> mirror, point npm at it (`npm config set registry <your-mirror>`) before building; the
-> integrity hashes in the lockfile are registry-independent.
+After deployment, get the app's service principal (application identity):
 
-### The one manual step: two `system` grants (account admin)
+```bash
+databricks apps get <workshop-app> --profile <profile> --output json
+```
 
-The bundle handles the warehouse, schema, and progress-volume grants (`READ/WRITE VOLUME`) to
-the app's service principal automatically. Unity Catalog `system` schemas are the one thing no
-bundle can grant - they need an account or metastore admin. Get the app's service principal
-with `databricks apps get ai-governance-workshop -p <profile> --output json` (field
-`service_principal_client_id`), then have your admin run:
+An account or metastore administrator should review the required access and substitute `service_principal_client_id` for `<app-sp-client-id>` below. The app also needs parent-catalog access, model-service access, and access to the SQL warehouse. Schema grants do not imply USE CATALOG on the parent catalog.
 
 ```sql
+GRANT USE CATALOG ON CATALOG `<catalog>` TO `<app-sp-client-id>`;
 GRANT USE CATALOG ON CATALOG system TO `<app-sp-client-id>`;
-GRANT USE SCHEMA, SELECT ON SCHEMA system.ai_gateway TO `<app-sp-client-id>`;  -- usage, external spend
-GRANT USE SCHEMA, SELECT ON SCHEMA system.access     TO `<app-sp-client-id>`;  -- audit trail
+GRANT USE SCHEMA, SELECT ON SCHEMA system.ai_gateway TO `<app-sp-client-id>`;
+GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO `<app-sp-client-id>`;
 
--- Optional: only if you want INTERNAL DBU-billed foundation-model spend shown in dollars.
--- The workshop's own routing tiers are internal system.ai.* models, so without this the
--- spend/budget steps show external spend only (which is $0 on an internal-only workspace).
-GRANT USE SCHEMA, SELECT ON SCHEMA system.billing    TO `<app-sp-client-id>`;  -- internal DBU spend
+-- Also needed for INTERNAL DBU-billed model spend in dollars:
+GRANT USE SCHEMA, SELECT ON SCHEMA system.billing TO `<app-sp-client-id>`;
 ```
 
-(The app's Walkthrough page also shows these grants, and `GET /api/health` reports whether the
-telemetry steps have what they need.)
+Replace `<catalog>` with your catalog name. The first two telemetry schemas support usage/external spend and audit reporting. Without `system.billing`, external-provider dollar reporting does not include internal DBU spend. Missing reporting grants leave those activities unresolved; they do not prevent all model/API activities.
 
-**Two required schemas, one optional.** Beyond `system.ai_gateway` and `system.access`, the app
-reads `system.billing` **only if granted**, to price internal DBU-billed spend; `system.serving`
-and `system.information_schema` were removed once each turned out to be avoidable (see
-`docs/APIS_AND_SETUP.md`).
+The service owner should grant the app identity USE CATALOG, USE SCHEMA, and EXECUTE on the workshop model service and its parents as appropriate. The person creating the service needs CREATE SERVICE in the schema and EXECUTE on its destination. Logging setup may require CREATE TABLE for the responsible identity. See the [preparation checklist](docs/PREREQUISITES.md).
 
-**If the grants aren't ready, the workshop still runs.** The model panel, full routing ROI,
-endpoint discovery, asset inventory, rate limits, guardrail tests, the model-reach check
-(`default_access`), the endpoint ACL check, and MCP policy create/verify all use the serving and
-UC APIs and need no `system` *data* access. Only the telemetry steps do, and they report "action
-needed" rather than failing.
+## Check readiness
 
-(`default_access` reads the app identity's **effective permissions** on `system` / `system.ai`
-through the UC permissions API - a metadata read that does not need `SELECT` on any `system`
-schema.)
+Open the app URL, then `<app-url>/api/health`. A configuration-ready response is:
 
-| Grant | Unlocks | Skippable? |
-|---|---|---|
-| `<catalog>.<schema>` | MCP policy function, inference-table reads, asset inventory | No |
-| `system.ai_gateway` | External spend by model, budgets, per-developer attribution, routing ROI context | Only if you drop the Cost pillar's telemetry steps |
-| `system.access` | Audit trail, secret-leak scan | Only if you drop `audit_scan` |
-| `system.billing` *(optional)* | **Internal** DBU-billed FM spend in dollars on the spend/budget steps | Yes - without it those steps show external spend only |
+```json
+{"status":"ok","config_problems":[]}
+```
 
-Everything else - the model panel, the routing ROI, endpoint discovery, guardrail and policy
-tests - works with **no `system` grant at all**, because they use the serving and Unity
-Catalog APIs directly. If `system` access can't be arranged in time, the workshop still
-delivers; those two steps report `action_required` instead of failing.
+This checks required configuration values, not actual grants, model availability, SQL access, or durable storage. On **Start here**, run **Check readiness** to test the SQL connection and workspace context before Control. Record any model or telemetry failures separately.
 
-See `docs/APIS_AND_SETUP.md` for the full dependency list.
+## Progress and exports
 
-### Known deployment caveats
+The app shares one progress record across the deployment. It attempts to save updates in `/Volumes/<catalog>/<schema>/<progress_volume>/progress.json`. If a write fails, the app can keep progress only in memory. Export before leaving and confirm progress after reopening.
 
-- **Progress store is best-effort** - progress lives in a JSON file on a UC volume. The app
-  never dies if the volume is briefly unreachable: it starts without progress tracking, keeps
-  the in-memory copy, and retries the write on the next update. The guidebook and every Try-It
-  step still work regardless.
-- **Attendee access** - the bundle adds no `permissions:` block, so by default only the
-  deployer can open the app. Grant `CAN_USE` to the workshop group before the session.
-- **One deploy per workspace** - the app uses a literal name, so two people deploying to the
-  same workspace collide. Override the app `name:` (and `--var="schema=..."`) if that matters.
+A successful automated check does not mark an outcome Done. Review the evidence, then select Done, N/A, or Add to POC. POC means proof of concept. On Outcomes, select zero or more tactical tasks to include in the checklist and exports. Optional extensions enter the report when selected or when they already have progress; saved historical results remain available.
 
-### Local development
+Download the POC document as PDF or Markdown and the outcomes JSON from Outcomes. Markdown/PDF share the same document builder. Untouched extensions and unselected accelerator topics do not become default follow-up tasks. Reset clears shared progress and task selection; it does not remove services, grants, or policies.
+
+## Local development
+
+Run from `workshop_app/`, passing a profile you chose explicitly:
 
 ```bash
-# Backend - local dev has no bundle, so pass the values the bundle would inject as env
-DATABRICKS_PROFILE=<profile> DATABRICKS_WAREHOUSE_ID=<id> \
-  WORKSHOP_CATALOG=<catalog> WORKSHOP_SCHEMA=workshop \
+DATABRICKS_PROFILE=<profile> DATABRICKS_WAREHOUSE_ID=<warehouse-id> \
+  WORKSHOP_CATALOG=<catalog> WORKSHOP_SCHEMA=<workshop-schema> \
   uv run uvicorn app:app --reload --port 8000
-# Frontend (proxies /api to :8000)
-cd frontend && npm ci && npm run dev
 ```
 
-After changing anything in `frontend/src`, rebuild and commit `frontend/dist` - it is
-committed so the app deploys without Node:
+In another terminal, run from `workshop_app/frontend/`:
 
 ```bash
-cd frontend && npm ci && npm run build
+npm ci
+npm run dev
 ```
 
-## Progress tracking (UC volume)
+The app serves built files from `frontend/dist`; `dist` is gitignored. The bundle's build step generates it. For a local build, run `npm run build` in `frontend/`. Do not commit generated `dist` files.
 
-Progress is stored in a single JSON file on the bundle's Unity Catalog volume
-(`/Volumes/<catalog>/<schema>/workshop_state/progress.json`), keyed by `step_id`: each entry
-carries `status` (not_started / in_progress / action_required / done / failed), the last
-Try-It/Verify `last_result` (JSON), notes, and a timestamp. The app reads the file into memory
-at startup (`server/store.py`) and rewrites it write-through on every update - there is no
-database to provision, wait on, or grant CONNECT to. The app is deployed once per workshop, so
-there is a single set of progress and no account identifier to set.
+## Content and implementation
 
-## Export → outcomes files
+- `START_HERE.md`: customer guide; the app embeds the same local file.
+- `config/steps.yaml`: shared activity instructions, durations, and preparation/core/extension stages.
+- `config/accelerators.yaml`: quickstart scope, prerequisites, entry links, and optional extension steps.
+- `server/tests_registry.py`: SQL/API checks; run them against the selected identity and interpret each result within its stated scope.
+- `server/scope.py`: shared report scope, including explicit accelerator selections and saved activity history.
+- `server/poc.py`: POC document builder for both export formats.
+- `reference/core_walkthrough.py`: notebook using the same configuration and check functions.
 
-The Intro page's **Export workshop outcomes** panel produces:
-
-- **`workshop_report.md`** - a per-step complete/incomplete report grouped by pillar, for the
-  customer leave-behind (`GET /api/export/report`).
-- **`workshop_outcomes.json`** - the machine-readable outcomes (`schema_version` 2), every step
-  with its status plus the incomplete items as next steps (`GET /api/export/outcomes`).
-
-## Extending
-
-- **Add a step:** add an entry under a pillar in `config/steps.yaml`. If it has a `test`, add a
-  matching function to `server/tests_registry.py` and register it in `REGISTRY`.
-- **Routing agent (Cost):** `server/routing.py` runs a real custom router (cheap classifier →
-  cheapest sufficient model) and reports live token cost per model. Retarget the three tiers
-  with `cost.routing.endpoints` in `config/workshop.yaml`, and set `dbu_to_usd` to the
-  negotiated rate - until then the dollars are list-price illustrative.
-- **Point at a different workspace:** edit `config/workshop.yaml` (or a `workshop.local.yaml`
-  override) - no code changes.
+Keep activity IDs stable when changing content so existing progress remains readable. Add a matching registry function for a new executable action. Optional routing uses configured models and prices; measured tokens and illustrative cost estimates require different claims. Use the [release checklist](docs/RELEASE_CHECKLIST.md) before customer delivery.

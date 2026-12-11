@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, Home, Layers, Lock, DollarSign, Loader2, Rocket, HelpCircle, ListChecks, ClipboardCheck } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { api, groupCounts, type Workshop, type Accelerators, type ProgressMap } from "@/lib/api";
+import { api, groupCounts, scopedSteps, type WorkshopScope, type Workshop, type Accelerators, type ProgressMap } from "@/lib/api";
 import Intro from "@/pages/Intro";
 import PillarPage from "@/pages/PillarPage";
 import Faq from "@/pages/Faq";
 import Prerequisites from "@/pages/Prerequisites";
 import Outcomes from "@/pages/Outcomes";
+import StorageStatus from "@/components/StorageStatus";
 
 const PILLAR_ICONS: Record<string, typeof Layers> = { choice: Layers, cost: DollarSign, control: Lock };
 
@@ -21,6 +22,8 @@ function Shell() {
   const [route, setRoute] = useState<string>("intro");
   const [workshop, setWorkshop] = useState<Workshop | null>(null);
   const [accel, setAccel] = useState<Accelerators | null>(null);
+  const [scope, setScope] = useState<WorkshopScope | undefined>(undefined);
+  const [scopeError, setScopeError] = useState("");
   const [progress, setProgress] = useState<ProgressMap>({});
 
   useEffect(() => {
@@ -30,6 +33,7 @@ function Shell() {
 
   function refreshProgress() {
     api.progress().then(setProgress).catch(() => setProgress({}));
+    api.scope().then((s) => { setScope(s); setScopeError(""); }).catch(() => setScopeError("Could not load saved task selection. Retry before changing scope or exporting."));
   }
   useEffect(refreshProgress, []);
 
@@ -68,7 +72,7 @@ function Shell() {
           <NavItem active={route === "prereqs"} onClick={() => setRoute("prereqs")} icon={ListChecks} label="Prerequisites" />
           <NavItem active={route === "outcomes"} onClick={() => setRoute("outcomes")} icon={ClipboardCheck} label="Outcomes" />
           {workshop?.pillars.map((p) => {
-            const { done, total } = groupProgress(p.steps);
+            const { done, total } = groupProgress(scopedSteps(p, progress, scope).filter((s) => s.stage !== "preparation"));
             const Icon = PILLAR_ICONS[p.id] ?? Layers;
             return (
               <NavItem
@@ -89,7 +93,7 @@ function Shell() {
                 Accelerators
               </div>
               {accel.accelerators.map((a) => {
-                const { done, total } = groupProgress(a.steps);
+                const { done, total } = groupProgress(scopedSteps(a, progress, scope));
                 return (
                   <NavItem
                     key={a.id}
@@ -128,6 +132,14 @@ function Shell() {
       </aside>
 
       <main className="min-w-0 flex-1">
+        <StorageStatus revision={progress} onRetry={refreshProgress} />
+        <nav aria-label="Workshop pages" className="flex flex-wrap gap-2 border-b border-navy/10 p-4 lg:hidden">
+          {[{ id: "intro", title: "Start here" }, { id: "prereqs", title: "Prerequisites" },
+            ...(workshop?.pillars ?? []), { id: "outcomes", title: "Outcomes" },
+            ...(accel?.accelerators ?? []), { id: "faq", title: "FAQ" }].map((p) =>
+              <button key={p.id} className={cn("rounded-full px-3 py-2 text-xs", route === p.id ? "bg-navy text-white" : "bg-oat text-navy")} onClick={() => setRoute(p.id)}>{p.title}</button>)}
+        </nav>
+        {scopeError && <p role="alert" className="p-4 text-lava">{scopeError} <button onClick={refreshProgress} className="underline">Retry</button></p>}
         {!workshop && (
           <div className="flex h-screen items-center justify-center text-muted">
             <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading workshop…
@@ -137,6 +149,7 @@ function Shell() {
         {route === "prereqs" && <Prerequisites onProgressChange={refreshProgress} />}
         {route === "outcomes" && (
           <Outcomes
+            scope={scope}
             pillars={workshop?.pillars}
             accelerators={accel?.accelerators}
             progress={progress}
@@ -145,6 +158,7 @@ function Shell() {
         )}
         {workshop && route === "intro" && (
           <Intro
+            scope={scope}
             intro={workshop.intro}
             pillars={workshop.pillars}
             accelOverview={accel?.overview}
@@ -158,14 +172,14 @@ function Shell() {
           workshop.pillars.map(
             (p) =>
               route === p.id && (
-                <PillarPage key={p.id} pillar={p} progress={progress} stepTitles={stepTitles} onProgressChange={refreshProgress} />
+                <PillarPage key={p.id} scope={scope} pillar={p} progress={progress} stepTitles={stepTitles} onProgressChange={refreshProgress} />
               ),
           )}
         {accel &&
           accel.accelerators.map(
             (a) =>
               route === a.id && (
-                <PillarPage key={a.id} pillar={a} progress={progress} stepTitles={stepTitles} onProgressChange={refreshProgress} />
+                <PillarPage key={a.id} scope={scope} pillar={a} progress={progress} stepTitles={stepTitles} onProgressChange={refreshProgress} />
               ),
           )}
       </main>

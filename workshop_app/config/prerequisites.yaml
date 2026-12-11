@@ -1,233 +1,171 @@
-# Workshop prerequisites - the checklist we send the customer BEFORE the session.
-#
-# This is written as a note FROM the Databricks account team TO the customer, so it reads as
-# customer-facing prose, not a run-of-show runbook. Config-driven (same as
-# steps.yaml) so it can be tailored per customer without a code change. Rendered on the
-# Prerequisites page and exported as a PDF with real checkboxes (GET /api/export/prerequisites.pdf).
-#
-# THIS FILE IS THE SINGLE SOURCE OF TRUTH for the prerequisites. The matching Google Doc is
-# generated from it (so the two never drift) via the internal repo's generator:
-#   python scripts/generate_google.py workshop_app/config/prerequisites.yaml --prereqs
-# Link the resulting Doc back here in `google_doc_url` so the app points at the shareable copy.
-#
-# Two groups only - long lead time and short lead time - and only the essentials. Every item is
-# tagged by persona in `who`. The workshop needs as few as THREE people:
-#   - Account admin      - enables platform capabilities and runs the account-level grants.
-#   - Business champion   - owns the AI budget and the "why this matters to us".
-#   - Technical champion  - deploys the app and provides the catalog and warehouse.
-# Everything else is optional; items only some customers need are marked `optional: true`.
-#
-# Fields:
-#   id        stable key (used as the PDF checkbox anchor)
-#   item      what needs to be true (short - it is a checkbox label)
-#   why       what it buys you / what it unblocks. Plain language, customer-facing.
-#   who       the persona who owns it (Account admin / Business champion / Technical champion)
-#   optional  true if only some customers need it; say who/when in `why`
-
-# Shareable Google Doc generated from this file (see the generator note in the header). Kept in
-# sync by regenerating whenever this YAML changes.
-google_doc_url: https://docs.google.com/document/d/12CnGW0qXCAfrL_lH8r1vPezdQvAzm5OL4GKGVdKePPE/edit
-
-# Internal-only aside shown at the top of the Prerequisites page for the Databricks account team.
-# Deliberately NOT part of the customer-facing checklist/PDF/Doc: the go-link only resolves inside
-# Databricks, so it is rendered app-side only (not read by pdf.py or the Doc generator).
+# Customer preparation checklist. Preserve IDs so browser checkboxes remain stable.
+# This YAML drives the app and PDF; docs/PREREQUISITES.md adds commands and recovery steps.
+google_doc_url: ""
 internal_note: >-
-  **Databricks team:** before scheduling, scope the day with the
+  Use the customer-accessible
   [AI governance maturity assessment](https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/docs/AI_Governance_Maturity_Assessment.xlsx)
-  - a static copy lives in this repo, so it works for the customer too.
-
+  to choose priorities before starting.
 lead_time_note: >-
-  These are the prerequisites for your AI Governance Workshop - getting them in place ahead of
-  time is what lets us spend the two hours of hands-on time (plus a short slide intro) proving
-  governance on your own workspace instead of waiting on access. Each item
-  is tagged by persona. The session needs as few as three people:
-  an account admin, a business champion, and a technical champion - everyone else is optional.
-  The long-lead items need an account admin and can take a few days, so please start those about
-  a week out; the short-lead items we can run together the day before.
-
+  Finish setup before starting the two hour core, which includes the introduction and results
+  review. You can complete the workshop on your own after an administrator provides the required
+  access. One person can hold several roles. Start account and permission work about a week ahead;
+  allow separate time for deployment and readiness checks. The optional tactical accelerators
+  target 15–30 minutes each after their prerequisites, with longer examples available separately.
 groups:
   - id: long_lead
-    title: Long lead time - please start about a week out
-    lead_time: Days
+    title: Arrange access first
+    lead_time: Start about a week ahead
     intro: >-
-      These need an account or metastore admin and can take a few days to arrange, so they are
-      the ones that stall a workshop if we leave them to the day. Getting them done early is the
-      single biggest thing you can do to make the session go smoothly.
+      Confirm features, permissions, and network access with an account or metastore administrator.
+      Record who can resolve each missing item before starting the core.
     items:
       - id: account_admin_available
-        item: Confirm an account admin is available for the setup (and ideally the session)
+        item: Name the administrator who can help with setup
         why: >-
-          The items that stall a workshop - enabling the Gateway, the MCP previews, and the two
-          `system` grants - can **only** be done by an account admin. Name that person now so the
-          long-lead work doesn't wait on tracking someone down, and ideally have them join for the
-          session so anything missing can be fixed in the room.
+          Feature enablement and system-data grants may need an account or metastore administrator.
+          They can prepare access beforehand; they do not need to facilitate the workshop.
         who: Account admin
       - id: uaig_enabled
-        item: Turn on Unity Gateway for the account and this workspace
+        item: Confirm Unity AI Gateway is available in the account and workspace
         why: >-
-          This is the control plane the whole workshop is built on. Nothing else works until it
-          is enabled, so it is the first thing to confirm. It is enabled at the **account** level
-          (Account Console → Settings), not per workspace.
+          The core uses governed model services. Ask the account administrator to confirm access
+          and feature availability before deployment. Without the Gateway, the model-service
+          activities cannot run.
         who: Account admin
         blocker: true
       - id: beta_readiness
-        item: Confirm your org can use Beta features - and flag CSP
+        item: Confirm your organization permits the features in scope
         why: >-
-          Unity Gateway and several of the system tables the telemetry steps read are still
-          **Beta**. If your organization cannot run Beta features in production, tell us before
-          the session - we will scope the workshop to what is GA on your account and skip the
-          rest, rather than discover it live. If this workspace is on **CSP** (Compliance
-          Security Profile), flag that too: some Governance Hub / cost surfaces render differently
-          there, and we would rather plan around it than hit it in the room.
+          Preview status and availability can differ by account, region, and security settings.
+          Confirm the features on your workspace. Record unavailable features as follow-up work
+          rather than assuming a preview is ready for production.
         who: Account admin
       - id: system_grants
-        item: Grant the app read access to two `system` schemas (`system.ai_gateway` and `system.access`), plus optionally `system.billing`
+        item: Arrange app access to usage, audit, and any required billing data
         why: >-
-          These let the app read the telemetry that proves cost and control actually fired - spend
-          by model, budgets, per-team attribution, and the audit trail. The exact GRANT statements
-          are on this page; fill in the app's service principal (get it with
-          `databricks apps get ai-governance-workshop`). If they are not ready in time the workshop
-          still runs; those specific steps simply show "action needed" instead of a result.
-          Optionally also grant `system.billing`: the workshop's own routing tiers are internal
-          `system.ai.*` models billed in DBUs, so without it the spend and budget steps show
-          external-provider spend only (which is $0 on an internal-only workspace); internal usage
-          still shows in tokens regardless.
+          After deployment, get the app identity with `databricks apps get <workshop-app>
+          --profile <profile> --output json`. An administrator grants it access to
+          `system.ai_gateway` and `system.access`, plus `system.billing` for internal DBU-billed
+          model spend in dollars. The preparation guide contains the SQL. Missing reporting
+          access blocks that evidence; it does not make a configuration check proof of behavior.
         who: Account admin
       - id: catalog_and_warehouse
-        item: Provide a Unity Catalog catalog and a running SQL warehouse the app can use
+        item: Choose an existing catalog, a dedicated workshop schema name, and a SQL warehouse
         why: >-
-          The app deploys into a catalog you choose and runs every live check through the warehouse.
-          A serverless warehouse starts fastest. The catalog must already exist - the app creates
-          only its own schema inside it. Without Unity Catalog there is nothing to govern and the
-          workshop cannot run.
+          The catalog must already exist. The bundle creates the schema and progress volume.
+          The deployer needs app-creation rights, USE CATALOG and CREATE SCHEMA on the catalog,
+          and CAN_USE on the warehouse. The app also needs USE CATALOG on the chosen catalog.
+          Record the warehouse ID from its Connection details page.
         who: Technical champion
         blocker: true
       - id: pilot_users
-        item: Line up a few pilot users from your identity provider
+        item: Prepare separate pilot logins when testing user-specific behavior
         why: >-
-          Per-user cost attribution and the on-behalf-of identity demo are only convincing with real,
-          separate logins. Optional, but it makes those moments land - shared logins prove nothing.
+          A shared login cannot prove per-user access or attribution. This is only needed for
+          activities that compare identities, such as some MCP and coding-agent tasks.
         who: Technical champion
         optional: true
       - id: uc_foundation_models
-        item: Confirm Unity Catalog is enabled with foundation models available
+        item: Confirm an available foundation model service matches the configuration
         why: >-
-          The workshop governs models, tools, and agents as Unity Catalog assets, so UC must be on
-          and the account's foundation models reachable. This is usually already true wherever the
-          Gateway is enabled - confirm it so the Choice steps have something to inventory and govern.
+          Review model names in `config/workshop.yaml`. Replace unavailable defaults with services
+          that your workspace supports and your exercise identity can invoke. The core uses sample
+          prompts, so you do not need to bring business data or an existing agent.
         who: Technical champion
       - id: mcp_previews
-        item: Enable the MCP previews (Service policies and Managed MCP)
+        item: Confirm MCP and service-policy access for an MCP task
         why: >-
-          Only needed if we plan to run the MCP governance steps or the MCP accelerator. Both are
-          Beta features an account admin toggles on. You do **not** need to bring your own MCP
-          server: the provided `system.ai.github` service is a ready-to-use, read-only example
-          the workshop governs out of the box (it worked cleanly at a recent workshop). Bring a
-          real MCP server only if you already run one and want to govern it specifically.
+          Only needed for an MCP accelerator. Check service availability and tool names in your
+          workspace; a provided service may expose read tools only. A deny-write proof needs a
+          service with a real write tool. Complete any required user consent before the task.
         who: Account admin
         optional: true
       - id: egress_allowlist
-        item: Allowlist network egress for external providers / external MCP
+        item: Check network access for an external provider or external MCP task
         why: >-
-          If we route external providers (Bedrock, OpenAI, Anthropic) or an external/custom MCP server
-          through the Gateway, the workspace must be allowed to reach them. Only needed if the External
-          Providers or MCP accelerators are in scope - share any egress-control (firewall/PrivateLink)
-          constraints ahead of time so routing doesn't fail live.
+          Only needed when your chosen task reaches an outside provider or MCP server. Confirm
+          the approved network path before the exercise; otherwise record connectivity as blocked.
         who: Account admin
         optional: true
       - id: external_providers_and_key
-        item: Identify existing external providers and get a test API key (if you want to route them)
+        item: Prepare an approved test credential for a Providers task
         why: >-
-          The whole idea is to be ready to *test*, not just talk. Tell us which external providers you
-          already use (Bedrock, OpenAI, Anthropic, Azure OpenAI, self-hosted) and - if you'd like to
-          govern them - bring at least one **test API key** we can store in a secret scope and route
-          live through the Gateway. This is what makes the External Providers accelerator real instead
-          of a slide; without a key we can only describe it. Only needed if external providers are in
-          scope. Pairs with the egress allowlist above.
+          Only needed for the Providers accelerator. Arrange a test credential and approved secret
+          storage. Do not put keys in notebooks, workshop YAML, notes, screenshots, or issue reports.
         who: Account admin
         optional: true
       - id: private_networking
-        item: Identify private-networking requirements and test connectivity ahead of time
+        item: Confirm model, reporting, and payload-logging connectivity
         why: >-
-          Tell us about any private networking (PrivateLink / VPC / firewall egress rules, NCC, storage
-          firewalls) and let's **test it before the session**. This matters most for the two things
-          that are easy to get wrong live: **inference tables** - the guardrail/PII steps and the
-          Policies & Guardrails accelerator log request/response payloads here, and with private
-          networking or private storage those tables and traces may not surface until the paths are
-          confirmed - and **end-to-end tracing / audit** (the telemetry must actually reach the system
-          tables and any SIEM). Confirming the paths early means the Control steps prove something
-          instead of timing out.
+          Test the paths your core activities use, including inference-table storage when enabled.
+          Ask the platform administrator to check private networking and storage permissions.
+          A successful app health response does not check those paths.
         who: Account admin
-
   - id: short_lead
-    title: Short lead time - the day before (with us, if you like)
-    lead_time: Minutes to an hour
+    title: Set up and check readiness
+    lead_time: Complete before the core
     intro: >-
-      Quick to do once the long-lead items are in place. We are happy to walk through these together
-      on a short call the day before so the room opens to a working app.
+      Follow the customer walkthrough from setup through readiness. Replace every placeholder
+      with your own value and use the same explicit CLI profile and bundle variables on deploy
+      and run. Preparation time sits outside the 120-minute core.
     items:
       - id: deploy_app
-        item: "Deploy the app to your workspace and confirm it is healthy"
+        item: Deploy, start, and check the app
         why: >-
-          You run this in your own environment to try the capabilities first-hand. It is a
-          standard Databricks Asset Bundle - no scripts. From the `workshop_app/` folder:
-          `databricks bundle deploy -t dev -p <profile> --var="warehouse_id=<id>" --var="catalog=<uc-catalog>"`
-          then `databricks bundle run ai_governance_workshop_app -t dev -p <profile>`. Open the
-          app URL it prints and check `GET /api/health` returns `{"status":"ok","config_problems":[]}`.
-          If it names a problem, that is exactly what still needs setting.
+          Follow `workshop_app/START_HERE.md`. GET `/api/health` should return
+          `{"status":"ok","config_problems":[]}`. That checks required values only. Also run
+          connection, model-access, reporting, and progress-save checks before the core.
         who: Technical champion
       - id: create_budget
-        item: Create a small budget to activate in the session
+        item: Prepare a small budget if reviewing budgets
         why: >-
-          Only needed if the Cost budget step is in scope. A new budget can take up to 45 minutes
-          to be ready, so create a small one the day before. Then the Cost step just sets the
-          alert threshold and reads spend instead of waiting on budget creation. Create it in the
-          Account Console (Settings, Budgets).
+          Only needed when the budget review is in scope. Create it ahead of time in the account
+          console and record its scope and thresholds. The spend query does not confirm budget
+          settings or alert delivery. Do not assume a budget blocks usage.
         who: Account admin
         optional: true
       - id: sample_prompt_and_rate
-        item: Pick a representative prompt and share your negotiated $/DBU rate
+        item: Choose sample prompts and pricing for the optional routing comparison
         why: >-
-          The cost-routing step shows real savings, and the number only persuades when it runs on
-          your kind of work at your price. A generic prompt at list price produces a figure nobody
-          believes.
+          The repository includes harmless prompts. Use them or substitute your own non-sensitive
+          examples. Enter the negotiated dollar-per-DBU rate for customer-specific estimates;
+          label default pricing as illustrative. Routing comparison is an extension to the core.
         who: Business champion
+        optional: true
       - id: budget_owner
-        item: Have the person who owns the AI budget in the room
+        item: Name an owner for spend and budget follow-up
         why: >-
-          The cost pillar lands when the budget owner sees spend, budgets, and hard caps live. If
-          that is not the business champion, invite them for that hour.
+          Someone should interpret the cost results and own unresolved budget work. This can be
+          the participant; a separate attendee is not required.
         who: Business champion
       - id: accelerator_choice
-        item: Decide whether to run an accelerator, and which one
+        item: Choose a tactical accelerator after the core
         why: >-
-          There are six optional ~2-hour deep dives (MCP, agent registry, coding agents, external
-          providers, policies & guardrails, and skills). Pick the one matching your top priority -
-          we won't run all of them, there isn't time.
+          Choose MCPs, Agents, Coding, Providers, Policies, or Skills for one concrete next task.
+          Each small task targets 15–30 minutes after preparation. Longer examples are optional
+          follow-up material, not part of the two hour core.
         who: Business champion
         optional: true
       - id: target_mcp_or_agent
-        item: Have a target agent or MCP server to govern (Agents / MCP accelerators)
+        item: Prepare the target required by an Agents or MCP task
         why: >-
-          The Agents and MCP accelerators land best on something you actually run - bring one target
-          agent or MCP server to register and govern. If you'd rather see the mechanics first, the
-          provided read-only `system.ai.github` MCP works out of the box. Only needed if those
-          accelerators are in scope.
+          Read the task's prerequisites. Confirm access to the target agent or service and its
+          actual tools before starting. A provided read-only MCP cannot prove denial of a write
+          tool that it does not expose.
         who: Technical champion
         optional: true
       - id: coding_agent_configured
-        item: Point a coding agent at the Gateway for one developer (Coding Agents accelerator)
+        item: Prepare one developer login and coding agent for a Coding task
         why: >-
-          The Coding Agents accelerator proves per-developer attribution and a live rate-limit 429,
-          so it needs at least one real coding agent (Claude Code, Cursor, etc.) configured against
-          the Gateway ahead of time. Only needed if that accelerator is in scope.
+          Only needed for the Coding accelerator. Check that the selected client supports your
+          approved Gateway connection and authentication method. Keep the original client settings
+          so you can restore them after the task.
         who: Technical champion
         optional: true
       - id: security_stakeholder
-        item: Invite a security / compliance stakeholder for the Control hour
+        item: Name an owner for access and guardrail follow-up
         why: >-
-          The Control pillar - guardrails, policies, audit - turns from a demo into a real evaluation
-          when the person who owns security or compliance sign-off is in the room to watch it fire.
-          Optional, but it's what makes Control land with the buyer who cares most.
+          A security reviewer can help interpret the evidence, but the walkthrough supports solo
+          completion. Record unresolved access and guardrail questions for the responsible owner.
         who: Business champion
         optional: true

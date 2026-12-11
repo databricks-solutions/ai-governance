@@ -37,6 +37,8 @@ _LOCK = threading.RLock()
 # `status`/`last_result` track the interactive Try-It test; `outcome` ("done"|"na"|None) and
 # `poc` (bool) are the hand-set outcome flags set from a step card or the outcomes checklist.
 _MEM: dict[str, dict[str, Any]] = {}
+_STORAGE: dict[str, Any] = {"state": "unchecked", "last_saved_at": None}
+_LOAD_FAILED = False
 
 # Sentinel so set_outcome can tell "leave this flag unchanged" from "clear it to None/False".
 _UNSET = object()
@@ -69,12 +71,15 @@ def load() -> None:
     Called once at startup. A NOT_FOUND on the very first deploy is the normal case - the file
     is created lazily on the first save - so it is logged at info, not warning.
     """
+    global _LOAD_FAILED
     with _LOCK:
         try:
             path = _file_path()
             resp = get_workspace_client().files.download(path)
             raw = resp.contents.read()
             data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                raise ValueError("Progress file must contain an object; review it before retrying.")
             _MEM.clear()
             if isinstance(data, dict):
                 # New format is flat: {step_id: {status, pillar_id, ...}}. An older file may be
@@ -90,19 +95,57 @@ def load() -> None:
                                 if isinstance(rec, dict):
                                     _MEM[step_id] = rec
             log.info("Progress store loaded from %s (%d step(s)).", path, len(_MEM))
+            _STORAGE.update(state="loaded", last_saved_at=None)
+            _LOAD_FAILED = False
         except Exception as e:  # noqa: BLE001 - any failure just means we start empty
             log.info("Progress store starting empty (%s).", str(e)[:200])
+            # A new deployment has no file until its first save. Other failures need
+            # participant attention; never claim the in-memory record is durable.
+            from databricks.sdk.errors import NotFound
+            _LOAD_FAILED = not isinstance(e, NotFound)
+            _STORAGE.update(state="new" if isinstance(e, NotFound) else "unavailable",
+                            last_saved_at=None)
 
 
 def _persist() -> None:
     """Rewrite the whole file. Caller must hold _LOCK. Never raises - a failed write is logged
     and the in-memory copy stays authoritative so the workshop continues uninterrupted."""
+    if _LOAD_FAILED:
+        # Preserve the unread file. Retry first loads it and merges this session's edits.
+        _STORAGE["state"] = "unavailable"
+        return
     try:
         path = _file_path()
         body = json.dumps(_MEM, separators=(",", ":")).encode("utf-8")
         get_workspace_client().files.upload(path, io.BytesIO(body), overwrite=True)
+        _STORAGE.update(state="saved", last_saved_at=datetime.now(timezone.utc).isoformat())
     except Exception as e:  # noqa: BLE001
         log.warning("Could not persist progress to the volume (kept in memory): %s", str(e)[:200])
+        _STORAGE["state"] = "unavailable"
+
+
+def storage_status() -> dict[str, Any]:
+    """Describe durability without exposing platform error text or credentials."""
+    with _LOCK:
+        return dict(_STORAGE)
+
+
+def retry_persist() -> dict[str, Any]:
+    """Retry a failed write; avoid overwriting an unread file after a startup failure."""
+    with _LOCK:
+        if _LOAD_FAILED:
+            pending = get()
+            load()
+            if _LOAD_FAILED:
+                return storage_status()
+            _MEM.update(pending)
+            if pending:
+                _persist()
+        elif _MEM:
+            _persist()
+        else:
+            load()
+        return storage_status()
 
 
 def get() -> dict[str, dict[str, Any]]:
@@ -138,6 +181,12 @@ def save(
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         _persist()
+
+
+def set_notes(step_id: str, pillar_id: str, notes: str) -> None:
+    """Update notes without changing the latest automated result or outcome."""
+    with _LOCK:
+        save(step_id, pillar_id, _MEM.get(step_id, {}).get("status", "not_started"), notes=notes)
 
 
 def set_outcome(

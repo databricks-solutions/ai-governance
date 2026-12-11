@@ -2,275 +2,178 @@
 # MAGIC %md
 # MAGIC # MCP Servers - reference queries
 # MAGIC
-# MAGIC Standalone version of the checks the **MCP Servers** accelerator runs inside the AI
-# MAGIC Governance Workshop app, so you can reference and run them without deploying the app.
-# MAGIC Each section below mirrors one in-app step and its `test`. SQL runs through `spark.sql`;
-# MAGIC everything else uses the Databricks SDK / REST. See `README.md` for the concepts.
+# MAGIC Follow [QUICKSTART.md](QUICKSTART.md) for the small task's preparation and stopping point.
+# MAGIC These cells call the same backend check functions as the workshop app. Results can differ
+# MAGIC with configuration, permissions, identity, and data arrival time; the check implementation is shared.
+# MAGIC Use the complete repository in a Databricks Git folder. No app deployment is required.
+# MAGIC Checks run as your notebook identity. No app-user token is forwarded by this notebook.
 # MAGIC
-# MAGIC Set the widgets to match your workspace, then run top to bottom (or cell by cell).
+# MAGIC Live checks start off. Run only the sections named by your quickstart. Optional checks can
+# MAGIC send model requests; the policy-creation check needs a second explicit write gate.
+# MAGIC Do not use Run All as a substitute for the manual steps or reviewing test-resource targets.
 
 # COMMAND ----------
 
-# MAGIC %pip install --quiet --upgrade databricks-sdk databricks-mcp
-# MAGIC %restart_python
+# MAGIC %pip install -r ../../workshop_app/requirements.txt
 
 # COMMAND ----------
 
-import json
-import re
+from pathlib import Path
+import sys
 
-import requests
-from databricks.sdk import WorkspaceClient
+repo = next((candidate for candidate in [Path.cwd(), *Path.cwd().parents]
+             if (candidate / "accelerators/_shared.py").is_file()
+             and (candidate / "workshop_app/config/workshop.yaml").is_file()), None)
+if repo is None:
+    raise RuntimeError("Open this notebook from its folder in the complete repository checkout.")
+shared_path = str(repo / "accelerators")
+if shared_path not in sys.path:
+    sys.path.insert(0, shared_path)
+from _shared import create_widgets, initialize
 
-dbutils.widgets.text("catalog", "main", "Unity Catalog catalog")
-dbutils.widgets.text("schema", "ai_governance_workshop", "Workshop schema")
-dbutils.widgets.text("mcp_service", "system.ai.github", "MCP Service FQN (an MCP_SERVICE securable)")
-dbutils.widgets.text("policy_function", "mcp_read_only_policy", "Service-policy UDF name")
-dbutils.widgets.text("deny_tools", "get_file_contents", "Tool names the policy DENYs (comma-separated)")
-dbutils.widgets.text("identity_probe_tool", "get_me", "Read tool that echoes the caller (OBO probe)")
+create_widgets(dbutils)
 
-CATALOG = dbutils.widgets.get("catalog")
-SCHEMA = dbutils.widgets.get("schema")
-MCP_SERVICE = dbutils.widgets.get("mcp_service")
-POLICY_FN = dbutils.widgets.get("policy_function")
-DENY_TOOLS = [t.strip() for t in dbutils.widgets.get("deny_tools").split(",") if t.strip()]
-IDENTITY_PROBE_TOOL = dbutils.widgets.get("identity_probe_tool")
-DENY_REASON = "Blocked by workshop policy: this tool is not permitted for the pilot group."
+# COMMAND ----------
 
-w = WorkspaceClient()
-_ctx = dbutils.notebook.entry_point.getDbutils().notebook().getContext()
-HOST = _ctx.apiUrl().get()
+# MAGIC %md
+# MAGIC ## Setup: fill the widgets, then run this cell
+# MAGIC Required: warehouse_id, catalog, and schema. The schema must already exist.
+# MAGIC Use the service widget for the model-service name. Set MCP/project widgets only for tasks
+# MAGIC that use them. Edit workshop_app/config/workshop.yaml if a remaining model or policy input
+# MAGIC needs to differ from its example. Rerun this setup cell after changing configuration widgets.
+# MAGIC Enable run_live_checks only after reviewing the target. allow_write_checks remains no
+# MAGIC unless you deliberately create a new policy function. Preparation makes no workspace calls.
 
-from databricks_mcp import DatabricksMCPClient
+# COMMAND ----------
 
-MANAGED_FUNCTIONS_URL = f"{HOST}/api/2.0/mcp/functions/{CATALOG}/{SCHEMA}"
-SERVICE_URL = f"{HOST}/ai-gateway/mcp-services/{MCP_SERVICE}"
-
-# Heuristic used to classify a tool as read vs write from its name (the app does the same).
-_WRITE_HINTS = (
-    "create", "update", "delete", "write", "put", "post", "insert", "remove", "set",
-    "push", "merge", "add", "modify", "patch", "edit", "upload", "send", "run", "execute",
-)
-
-
-def classify_tool(name: str) -> str:
-    return "write" if any(h in name.lower() for h in _WRITE_HINTS) else "read"
-
-
-print("Managed functions endpoint:", MANAGED_FUNCTIONS_URL)
-print("MCP Service URL           :", SERVICE_URL)
+check, results = initialize(dbutils, repo, globals().get("results", {}))
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 1 - Inventory MCP services (`mcp_inventory`)
-# MAGIC Every `MCP_SERVICE` securable on the metastore - the Databricks-provided `system.ai.*`
-# MAGIC services plus any external/custom server you registered. These are the ones that can
-# MAGIC carry a service policy.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-services = w.api_client.do("GET", "/api/2.1/unity-catalog/mcp-services")
-print(json.dumps(services, indent=2, default=str))
+result = check("mcp_inventory")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 2 - Managed MCP: UC functions as tools (`mcp_managed_tools`)
-# MAGIC The managed UC-native endpoint turns the functions in a schema into MCP tools.
-# MAGIC A caller without `USE CATALOG` + `USE SCHEMA` gets an **empty list**, not an error -
-# MAGIC deny-by-absence, so an empty result is ambiguous.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-managed = DatabricksMCPClient(server_url=MANAGED_FUNCTIONS_URL, workspace_client=w)
-managed_tools = managed.list_tools()
-print(f"{len(managed_tools)} tool(s) visible from the managed functions endpoint:")
-for t in managed_tools:
-    print(" -", t.name)
+result = check("mcp_managed_tools")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 3 - MCP Service: the live tool surface (`mcp_service_tools`)
-# MAGIC The configured MCP Service's tools over JSON-RPC. A `403` here means the caller is not
-# MAGIC entitled or OAuth consent is incomplete - not that the service is broken.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-service = DatabricksMCPClient(server_url=SERVICE_URL, workspace_client=w)
-service_tools = service.list_tools()
-print(f"{len(service_tools)} tool(s) on {MCP_SERVICE}:")
-for t in service_tools:
-    print(f"  [{classify_tool(t.name)}] {t.name}")
+result = check("mcp_service_tools")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 4 - Who is allowed to call it (`mcp_grants`, Plane 2)
-# MAGIC UC grants decide callability. By default `system.ai` grants `EXECUTE` to **all account
-# MAGIC users** - a broad grant here is the signal to scope the service (deny-by-absence in a
-# MAGIC customer-owned catalog).
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-grants = w.api_client.do("GET", f"/api/2.1/unity-catalog/permissions/mcp_service/{MCP_SERVICE}")
-print(json.dumps(grants, indent=2, default=str))
+result = check("mcp_grants")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 5 - Prove on-behalf-of identity (`mcp_obo`)
-# MAGIC The tool runs as the **calling user**. Call a read tool that echoes the upstream
-# MAGIC identity - two participants running this should see different names. That difference is
-# MAGIC the proof, versus taking OBO on trust.
+# MAGIC The app check requires a forwarded app-user token to claim on-behalf-of execution. This standalone notebook does not supply that token; preserve its action-required result. Notebook identity is not proof of app token forwarding.
 
 # COMMAND ----------
 
-tool_names = {t.name for t in service_tools}
-probe = IDENTITY_PROBE_TOOL if IDENTITY_PROBE_TOOL in tool_names else next(
-    (c for c in ("get_me", "get_my_user_profile", "whoami") if c in tool_names), None
-)
-if probe:
-    print("Identity probe tool:", probe)
-    print(json.dumps(service.call_tool(probe, {}), indent=2, default=str))
-else:
-    print("No identity-echo tool on this service - action required.")
+result = check("mcp_obo")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 6 - Confirm a policy can attach here (`mcp_policy_target`, Plane 3)
-# MAGIC Service policies attach **only** to `MCP_SERVICE` securables. Verify the configured
-# MAGIC service is one before writing a policy - managed UC-native endpoints are not securables
-# MAGIC and have nothing to attach to.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-names = [s.get("name") or s.get("full_name") for s in services.get("mcp_services", services.get("services", []))]
-print("Configured service :", MCP_SERVICE)
-print("Is an MCP_SERVICE securable:", MCP_SERVICE in names)
-print("Registered services:", names)
+result = check("mcp_policy_target")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 7 - Write the contextual policy (`create_mcp_policy`, Plane 3)
-# MAGIC A service policy is a UC SQL function taking `event VARIANT` and returning ALLOW / DENY
-# MAGIC / ASK. Note `to_variant_object(...)` (not `to_variant`) and the VARIANT path cast
-# MAGIC `event:context.tool.name::STRING`.
+# MAGIC This explicit check creates or replaces the named SQL function. Choose a new workshop-only function name and enable allow_write_checks only for this cell. It does not attach the policy.
 
 # COMMAND ----------
 
-deny_sql = ", ".join("'" + t.replace("'", "''") + "'" for t in DENY_TOOLS)
-reason_sql = "'" + DENY_REASON.replace("'", "''") + "'"
-create_policy = f"""
-CREATE OR REPLACE FUNCTION {CATALOG}.{SCHEMA}.{POLICY_FN}(event VARIANT)
-RETURNS VARIANT
-RETURN CASE
-  WHEN event:context.tool.name::STRING IN ({deny_sql})
-  THEN to_variant_object(named_struct('result','DENY','reason',{reason_sql}))
-  ELSE to_variant_object(named_struct('result','ALLOW','reason',''))
-END
-"""
-print(create_policy)
-spark.sql(create_policy)
-print("Created", f"{CATALOG}.{SCHEMA}.{POLICY_FN}")
+result = check("create_mcp_policy")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 8 - Verify DENY / ALLOW logic (`mcp_policy_enforcement`)
-# MAGIC Evaluate the policy function against synthetic events before attaching it. A write tool
-# MAGIC should return DENY; a read tool should return ALLOW. (Attaching the policy to the
-# MAGIC service itself is a manual step in the AI Gateway UI.)
+# MAGIC This evaluates synthetic tool-call events. Inspect both decisions. An action-required result can mean the logic matched but live enforcement remains unproven.
 
 # COMMAND ----------
 
-def eval_policy(tool_name: str):
-    event = json.dumps({"type": "request", "context": {"tool": {"name": tool_name}}})
-    event_sql = "'" + event.replace("'", "''") + "'"
-    fqn = f"{CATALOG}.{SCHEMA}.{POLICY_FN}"
-    row = spark.sql(
-        f"SELECT {fqn}(parse_json({event_sql})):result::STRING AS decision, "
-        f"{fqn}(parse_json({event_sql})):reason::STRING AS reason"
-    ).first()
-    return row["decision"], row["reason"]
-
-for probe_tool in (DENY_TOOLS[0] if DENY_TOOLS else "push_files", "get_commit"):
-    print(probe_tool, "->", eval_policy(probe_tool))
+result = check("mcp_policy_enforcement")
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Step 9 - Read-only enforcement (`mcp_readonly_enforcement`)
-# MAGIC Classify the service's tools read vs write, so you see exactly what a read-only policy
-# MAGIC would need to deny (keep coding-agent users to reads; humans keep write).
+# MAGIC ## Step 9 - Review read/write tool classifications (`mcp_readonly_enforcement`)
+# MAGIC Tool-name classification is heuristic. It neither attaches a policy nor proves that a write is denied.
 
 # COMMAND ----------
 
-read_tools = [t.name for t in service_tools if classify_tool(t.name) == "read"]
-write_tools = [t.name for t in service_tools if classify_tool(t.name) == "write"]
-print("READ  tools:", read_tools)
-print("WRITE tools (a read-only policy would DENY these):", write_tools or "(none exposed)")
+result = check("mcp_readonly_enforcement")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 10 - External-MCP readiness (`mcp_external_readiness`)
-# MAGIC For a customer not yet running MCP on Databricks, an HTTP connection is the prerequisite
-# MAGIC for registering an external server (which is what enables service policies).
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-connections = list(w.connections.list())
-print(f"{len(connections)} connection(s):")
-for c in connections:
-    print(f"  {c.name}  ({c.connection_type})")
-external = [n for n in names if n and not n.startswith("system.ai")]
-print("Already-registered external MCP services:", external or "(none yet)")
+result = check("mcp_external_readiness")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 11 - Scan tools for poisoning (`mcp_tool_metadata_scan`)
-# MAGIC A tool's name/description is sent to the model, so a malicious server can smuggle
-# MAGIC instructions into them. Scan the advertised metadata for injection-shaped phrases.
-# MAGIC A flag is a prompt to review the tool and its source, not proof of compromise.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-INJECTION = re.compile(
-    r"ignore (all |the |previous |prior )*(instructions|prompt)"
-    r"|disregard (the |all )*(above|previous)"
-    r"|system prompt|you are now|do not (tell|mention|reveal)|without (telling|informing)"
-    r"|exfiltrat|<\s*system|begin system|api[_-]?key|secret key|password",
-    re.IGNORECASE,
-)
-flagged = []
-for t in service_tools:
-    blob = f"{t.name} {getattr(t, 'description', '') or ''}"
-    if INJECTION.search(blob):
-        flagged.append(t.name)
-print("Flagged tools:", flagged or "(none - no injection-shaped phrases found)")
+result = check("mcp_tool_metadata_scan")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 12 - What was actually recorded (`mcp_telemetry`)
-# MAGIC MCP Service calls write a usage row (identity, service, tool, latency, cost); managed
-# MAGIC UC-native endpoints write no MCP-specific telemetry. Arguments and results are **not**
-# MAGIC captured in the current Beta.
+# MAGIC Inspect the actual shared app result and save evidence for the target named in your quickstart. Resolve missing access or configuration before recording completion.
 
 # COMMAND ----------
 
-display(spark.sql("""
-    SELECT service_name, requester,
-           COUNT(*) AS calls,
-           SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors,
-           ROUND(AVG(latency_ms)) AS avg_latency_ms
-    FROM system.ai_gateway.usage
-    WHERE event_time > current_timestamp() - INTERVAL 7 DAYS
-      AND service_type = 'MCP_SERVICE'
-    GROUP BY 1, 2 ORDER BY calls DESC LIMIT 20
-"""))
+result = check("mcp_telemetry")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Save your result and stop
+# MAGIC Review the target, caller identity, observed result, and unresolved blockers. Keep the
+# MAGIC notebook output with your notes. The `results` dictionary contains the returned app-check
+# MAGIC results for this Python session; save it before restarting compute. It does not update an
+# MAGIC app's shared progress store. Follow the quickstart's cleanup instructions and restore any
+# MAGIC temporary settings. No result marks a manual outcome complete automatically.

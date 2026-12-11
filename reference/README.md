@@ -1,86 +1,75 @@
-# Run the workshop without the app
+# Start here: run the workshop without the app
 
-The workshop app is a convenience, not a dependency. Everything it does, you can do with the
-Databricks CLI, a SQL editor, and the plain queries in
-[`workshop_app/queries/`](../workshop_app/queries/). This folder is the **non-app route**: the
-same choice / cost / control walkthrough, run by hand.
+This route runs the same workshop instructions and checks from a Databricks notebook. It uses your notebook identity and does not require an app deployment. The core follows **readiness → Control → Choice → Cost → results**. Allow 120 minutes after preparation, including results review and a recovery buffer.
 
-Use it when you can't (or don't want to) deploy the app - a locked-down workspace, a quick
-check, or simply to see exactly what the app runs before you trust it in front of a customer.
+## 1. Prepare access
 
-## What the app actually does (transparency)
+Use the [preparation checklist](../workshop_app/docs/PREREQUISITES.md). Ask your administrator to confirm Unity Gateway availability, an existing workshop catalog/schema, a running SQL warehouse, and permission to create a model service. You need access to the chosen model destination. The identity running the notebook needs the grants that the app route gives its service principal.
 
-We reviewed the app's server code so you can vouch for it. In short:
+For reporting, request access to `system.ai_gateway` and `system.access`. Internal-model dollar reporting also needs `system.billing`. Missing grants leave those checks unresolved; they do not establish zero spend or successful enforcement. Prepare a budget only if you plan to review it.
 
-- **Everything targets your own workspace and account.** Every call goes through the Databricks
-  SDK to your workspace API, the SQL warehouse you configured, the MCP gateway on your own
-  workspace host, or a file on your own Unity Catalog volume. There is **no third-party
-  telemetry and no external network call** - the only non-workspace URLs in the code are links
-  to your account console (shown in the UI, never called).
-- **It reads far more than it writes.** Most steps are read-only (list endpoints, read grants
-  and ACLs, query system tables). The only writes it can make are: your workshop progress JSON
-  on the UC volume; a governed endpoint *only if you run that step* (it will not create
-  endpoints unattended - it reports a to-do instead); a keyword-blocklist / MCP policy **SQL
-  function**; and project **tags** on a service. Guardrails and rate limits are set by **you**
-  in the AI Gateway UI - the app never changes throughput or guardrails on a live endpoint.
-- **It never reads secret values.** The provider-secret check only confirms an endpoint
-  references `{{secrets/...}}`; the audit scan looks for secret-*shaped* strings and reports a
-  count - it does not store or transmit them.
-- **The outcomes export carries no account or Salesforce identifier.** It is a per-step status
-  list, generated on demand.
+**Expected result:** you know the workspace URL, warehouse ID, existing catalog/schema, available model name, and the identity that will run your notebook. An administrator can help with preparation; the remaining instructions do not require a facilitator.
 
-The pieces that live in Python rather than plain SQL - the routing classifier, the
-guardrail/response classification, the secret regex, and the MCP JSON-RPC client - are small and
-reproduced inline in [`core_walkthrough.py`](core_walkthrough.py).
+## 2. Open the full repository
 
-## Prerequisites
+In your Databricks workspace, create a Git folder from `https://github.com/databricks-solutions/ai-governance.git`. Open [core_walkthrough.py](core_walkthrough.py) inside that folder and attach Python compute that can reach your workspace APIs and SQL warehouse.
 
-- The Databricks CLI, logged in: `databricks auth login --host https://<workspace>...`
-- A running SQL warehouse (get its id with `databricks warehouses list`).
-- Unity AI Gateway enabled on the account (see [`PREREQUISITES`](../workshop_app/docs/PREREQUISITES.md)).
-- For the telemetry steps: the two `system` grants (`system.ai_gateway`, `system.access`).
+Run the setup cells in order. The package cell installs the app's Python dependencies so the notebook can reuse its checks. Keep the full checkout: importing just this notebook leaves out the shared instructions, queries, and checks.
 
-Run a query file against your warehouse via the Statement Execution API (the CLI has no
-`sql query` command):
+**Expected result:** setup locates `workshop_app/config/steps.yaml` and imports the check functions. If packages cannot install, ask your platform owner to provide the dependencies in [requirements.txt](../workshop_app/requirements.txt) through your approved package registry.
+
+## 3. Configure and check readiness
+
+Fill the notebook widgets with your warehouse ID, catalog, existing schema, and workshop service name. Review the available model names in [workshop.yaml](../workshop_app/config/workshop.yaml). The default service name is `governed`; its full name becomes `<catalog>.<schema>.governed`.
+
+Leave `run_live_checks` set to `no` while reading instructions. Set it to `yes` when ready to make SQL/API calls and short model requests, then rerun the configuration cell. Review the printed workspace and identity. Run **Connect to the workspace** and inspect the SQL result before starting Control.
+
+If you use terminal commands separately, choose a named CLI profile explicitly:
 
 ```bash
-databricks api post /api/2.0/sql/statements --json "$(jq -n \
-  --arg w "<warehouse-id>" \
-  --arg s "$(sed 's/\${days}/30/' workshop_app/queries/endpoint_inventory_v1_v3.sql)" \
-  '{warehouse_id:$w, statement:$s, wait_timeout:"50s"}')"
+databricks auth login --host <workspace-url> --profile <profile>
+databricks current-user me --profile <profile>
+databricks warehouses list --profile <profile>
 ```
 
-…or just paste the file into the SQL editor (replace each `${...}` placeholder with a literal -
-each file's header says what goes where). For the full set of terminal commands - including the
-REST-only steps (governed endpoint, ACLs, model services, MCP JSON-RPC) - see
-[`cli.md`](cli.md).
+The notebook itself uses its Databricks Runtime identity, without a CLI profile. Its results do not change the app's progress store.
 
-## Core walkthrough - the 14 steps, by hand
+## 4. Work through Control, Choice, and Cost
 
-| # | Step | Run it without the app |
-|---|------|------------------------|
-| **Choice** ||
-| 1 | Connect | `databricks current-user me` - confirms auth + workspace. |
-| 2 | Inventory endpoints | `databricks serving-endpoints list`. |
-| 2b | **v1 vs v3 split** | Run [`queries/endpoint_inventory_v1_v3.sql`](../workshop_app/queries/endpoint_inventory_v1_v3.sql) (`${days}`→30). Rows tagged `v1 (legacy endpoint)` are the migration backlog. |
-| 3 | Model services | `databricks api get /api/2.1/unity-catalog/model-services`. Client contract: base URL `/serving-endpoints`→`/ai-gateway/mlflow/v1`, model `<name>`→`<catalog>.<schema>.<service>`. |
-| **Cost** ||
-| 4 | Models & prices | Read `cost.routing` in [`workshop.yaml`](../workshop_app/config/workshop.yaml). |
-| 5 | Routing compare | Call each model's endpoint on the gateway chat path and compare tokens/cost - see `core_walkthrough.py`. |
-| 6 | Spend by model | [`queries/spend_by_model.sql`](../workshop_app/queries/spend_by_model.sql). |
-| 7 | Rate limits | Set in the AI Gateway UI on the endpoint; read back with `databricks serving-endpoints get <name>`. |
-| 8 | Budgets | Create in the account console. Team leads / non-admins can watch their own spend with [`queries/budget_status.sql`](../workshop_app/queries/budget_status.sql). |
-| 9 | Usage & tags | [`queries/usage_by_project.sql`](../workshop_app/queries/usage_by_project.sql) (`${project}`→`'your_project'`). Splits request-tagged (attribution) vs endpoint-tagged (budget-safe). |
-| **Control** ||
-| 10 | Governed endpoint | Create via UI, or `databricks api put /api/2.0/serving-endpoints/<name>/config` with a fallback + inference table. |
-| 11 | Endpoint ACL | `databricks api get /api/2.0/permissions/serving-endpoints/<endpoint-id>`. Watch for a broad group with `CAN_QUERY`, and keep `CAN_MANAGE` to admins. |
-| 12 | Guardrails | Configure PII/safety in the AI Gateway UI; the keyword blocklist is [`queries/keyword_blocklist_policy.sql`](../workshop_app/queries/keyword_blocklist_policy.sql) - create it, attach it in the UI, and prove it fired with [`queries/guardrail_activity.sql`](../workshop_app/queries/guardrail_activity.sql) (`${table}`→your inference table). A blocked prompt is the pass. |
-| 13 | MCP policy | Create [`queries/mcp_service_policy.sql`](../workshop_app/queries/mcp_service_policy.sql) (ALLOW/DENY; `to_variant_object(...)`, cast VARIANT paths: `event:context.tool.name::STRING`), attach it in the UI, test via JSON-RPC. |
-| 14 | Audit & secrets | [`queries/audit_scan.sql`](../workshop_app/queries/audit_scan.sql), then eyeball the args for `sk-`, `AKIA`, `ghp_`. |
+Each activity has an instruction cell followed by its check cell. Read **Goal**, **Before you start**, and **Steps**, then perform any manual workspace action before running the check. Compare its output with **Expected result / Check your work**. Follow **If it does not work** before retrying.
 
-For the deeper topics (MCP, agent registry, coding agents, external providers, policies &
-guardrails, skills) the [`accelerators/`](../accelerators/) folder is *already* a non-app route:
-each is a runnable Databricks notebook plus its own `reference_queries.py`.
+| Phase | Scheduled activities | Minutes |
+|---|---|---:|
+| Readiness and introduction | Check identity, SQL, and scope | 10 |
+| Control | Create service, review access, test guardrail, review audit evidence | 35 |
+| Choice | Inspect recent traffic, call the governed name, review model access | 20 |
+| Cost | Review spend, configured limits, prepared budget, and attribution | 30 |
+| Results | Review confirmations and export next actions | 15 |
+| Buffer | Questions, transitions, or recovery | 10 |
+| **Total** | | **120** |
 
-`core_walkthrough.py` in this folder runs steps 1–14 end to end as one notebook, reading the
-same `queries/*.sql` files so there is a single source of truth for the SQL.
+The notebook loads the current core from the same configuration as the app. It keeps model comparisons, routing, and contextual MCP policy work outside the default path.
+
+Do not use **Run All** to skip manual setup. The default core check cells can read SQL/API data and send two short synthetic model prompts when live checks are on. A check stops its activity when it needs action. An error or empty report does not establish successful governance.
+
+After checking the evidence, uncomment that activity's `confirm(...)` line, replace the example note, and choose `done`, `na`, or `poc`. POC means proof of concept: work that needs follow-up. The notebook never marks a step complete just because a check passed.
+
+## 5. Export results
+
+Run the results cell. It creates the same POC document format as the app, with your confirmed activities and unresolved next actions.
+
+For file exports, set `results_directory` to an existing directory you can write under `/Volumes/<catalog>/<schema>/<volume>/...`. The export writes `workshop_outcomes.json` and `ai-governance-poc-doc.md`, replacing files with those names in that directory. Keep a separate directory for each workshop run. If you leave the widget blank, the notebook displays the report and JSON for you to save from the output.
+
+**Expected result:** the report names the service and identity, records what each check established, and lists unresolved tasks. Assign owners and dates before sharing it.
+
+## 6. Pause, resume, and clean up
+
+Save the exports before restarting Python or stopping compute. Notebook variables do not provide durable progress. To resume, rerun setup/configuration, set `results_directory` to your previous export directory, and set `restore_saved_results` to `yes`. Run the restore cell before Readiness or any export cell, review the recovered evidence, then return that widget to `no`. Restoring results does not change resources or rerun checks.
+
+Before cleanup, preserve your report and any inference records your organization needs. Ask the resource owner to confirm that workshop-created policies, grants, and model services have no other users, then remove only those resources. This route creates no app or bundle resources. Keep shared catalogs, schemas, warehouses, and volumes intact.
+
+## 7. Choose one tactical task
+
+Open the [accelerator index](../accelerators/README.md) and choose a 15–30 minute quickstart for one goal. Each task explains its own prerequisites, actions, evidence, recovery, and stopping point. Longer reference notebooks are optional further work.
+
+For manual SQL inspection, the plain queries live in [workshop_app/queries](../workshop_app/queries). Replace every `${placeholder}` as its header directs before pasting it into the Databricks SQL editor. The notebook reuses the app's validated query loader. The [CLI reference](cli.md) retains historical examples; check current public product documentation before using its API examples.

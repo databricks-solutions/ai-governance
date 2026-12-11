@@ -10,6 +10,7 @@ the progress store can persist it as `last_result`.
 from __future__ import annotations
 
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
@@ -101,7 +102,7 @@ API_DOCS: dict[str, dict[str, str]] = {
         "api": "GET /api/2.1/unity-catalog/effective-permissions/{catalog|schema}/{name}?principal=<app-sp>",
         "note": "Read-only - reports this identity's effective reach, never changes a grant."},
     "endpoint_acl": {
-        "api": "GET /api/2.1/unity-catalog/permissions/model_service/{catalog.schema.service}",
+        "api": "GET /api/2.1/unity-catalog/effective-permissions/model_service/{catalog.schema.service}",
         "note": "UC grants on the Unity Gateway model-service securable - EXECUTE = can call, MANAGE = can reconfigure."},
     "workspace_context": {"api": "local config + GET /api/2.0/preview/scim/v2/Me"},
     "routing_panel": {"api": "none - reads config/workshop.yaml",
@@ -193,7 +194,13 @@ API_DOCS: dict[str, dict[str, str]] = {
 
 # --------------------------------------------------------------------------- Choice
 def t_connection() -> TestResult:
-    return _ok("Workspace reachable.") if test_connection() else _fail("Could not reach the SQL warehouse.")
+    try:
+        fetchall("SELECT 1 AS ok")
+    except Exception as exc:
+        return _todo("The SQL connection needs attention. Ask the warehouse owner to check "
+                     "the configured warehouse and CAN_USE for this execution identity, then retry.",
+                     error=str(exc)[:400])
+    return _ok("Workspace SQL connection succeeded.")
 
 
 def t_workspace_context() -> TestResult:
@@ -205,6 +212,7 @@ def t_workspace_context() -> TestResult:
         catalog=cfg.get("catalog", {}).get("name"),
         schema=cfg.get("catalog", {}).get("schema"),
         project=cfg.get("project", {}).get("name"),
+        execution_identity=_me_identity(w),
     )
 
 
@@ -220,8 +228,8 @@ def t_endpoint_inventory_v1_v3() -> TestResult:
 
     The migration backlog, read straight from usage. A call naming a legacy endpoint lands with
     service_name NULL (the /serving-endpoints path); a call naming a model-service FQN lands with
-    service_name set (the /ai-gateway path). Any legacy row is traffic that breaks when the legacy
-    killswitch flips and needs to move to a model service first. SQL in
+    service_name set (the /ai-gateway path). Legacy rows identify traffic for a separate migration
+    review; finding them does not mean the workshop failed. SQL in
     queries/endpoint_inventory_v1_v3.sql, copy-runnable so a customer can re-check on their own.
     """
     sql = load_query("endpoint_inventory_v1_v3", days="30")
@@ -238,18 +246,18 @@ def t_endpoint_inventory_v1_v3() -> TestResult:
     legacy_requests = sum(int(r.get("requests") or 0) for r in legacy)
     governed_requests = sum(int(r.get("requests") or 0) for r in governed)
     if legacy:
-        return _fail(
+        return _ok(
             f"{len(legacy)} target(s) still on the legacy endpoint path, {legacy_requests} "
-            f"request(s) in 30 days that break when the legacy killswitch flips. "
+            f"request(s) in the 30-day reporting window. Review migration separately. "
             f"{len(governed)} target(s) already on model services ({governed_requests} request(s)).",
             legacy_targets=[r.get("target") for r in legacy][:25],
             model_service_targets=[r.get("target") for r in governed][:25],
             rows=rows, sql=sql,
-            next="Stand up a model service in front of each legacy target, move clients to its FQN "
-                 "on the /ai-gateway/mlflow/v1 path, then revoke the legacy path.")
+            next="Record the owners of legacy targets and plan a separate migration review. "
+                 "Do not revoke a shared route during the workshop.")
     return _ok(
-        f"All {len(governed)} target(s) with recent traffic are on the Unity Gateway model-service "
-        f"path, no legacy-endpoint traffic in the last 30 days.",
+        f"The {len(governed)} returned target(s) use the model-service path. No legacy rows "
+        f"appear in this reporting sample; it is not an exhaustive inventory.",
         model_service_targets=[r.get("target") for r in governed][:25], rows=rows, sql=sql)
 
 
@@ -438,7 +446,7 @@ def t_endpoint_acl() -> TestResult:
     w = get_workspace_client()
     try:
         resp = w.api_client.do(
-            "GET", f"/api/2.1/unity-catalog/permissions/model_service/{fqn}")
+            "GET", f"/api/2.1/unity-catalog/effective-permissions/model_service/{fqn}")
     except Exception as e:
         return _todo(
             f"Could not read grants on model service `{fqn}` - it may not exist yet, or this "
@@ -448,8 +456,12 @@ def t_endpoint_acl() -> TestResult:
     grants = []
     for a in (resp or {}).get("privilege_assignments", []) or []:
         principal = a.get("principal")
-        privs = sorted({str(p).upper() for p in (a.get("privileges") or [])})
-        grants.append({"principal": principal, "privileges": privs})
+        entries = a.get("privileges") or []
+        privs = sorted({str(p.get("privilege", "") if isinstance(p, dict) else p).upper()
+                        for p in entries})
+        inherited = sorted({p["inherited_from_name"] for p in entries
+                            if isinstance(p, dict) and p.get("inherited_from_name")})
+        grants.append({"principal": principal, "privileges": privs, "inherited_from": inherited})
 
     broad = [g for g in grants
              if (g["principal"] or "").lower() in _BROAD_PRINCIPALS
@@ -469,8 +481,11 @@ def t_endpoint_acl() -> TestResult:
             f"`{broad[0]['principal']}` holds {'/'.join(broad[0]['privileges'])} on `{fqn}` - "
             "the governed model service is callable by everyone. Scope it to the pilot group.",
             **detail)
-    return _ok(f"`{fqn}` grants are scoped: {len(grants)} principal(s), "
-               f"{len(managers)} with MANAGE.", **detail)
+    if not grants:
+        return _todo("No effective grants were visible to this identity. Ask the service owner "
+                     "to review its direct and inherited permissions before confirming access.", **detail)
+    return _ok(f"Reviewed visible effective grants for `{fqn}`: {len(grants)} principal(s), "
+               f"{len(managers)} with MANAGE. Review inherited access and group membership.", **detail)
 
 
 def t_routing_panel() -> TestResult:
@@ -561,8 +576,8 @@ def _read_service_rate_limits(w, fqn: str) -> list[dict]:
 def t_rate_limits() -> TestResult:
     """Report the rate limits configured on the governed model service.
 
-    Rate limits are the *hard* cost control - budgets alert (hard blocking is still rolling
-    out), whereas an exceeded rate limit returns HTTP 429 immediately. Read-only: limits live
+    This is a configuration inspection, not a throttling test. Rate-limit enforcement can
+    allow short bursts; budget actions depend on their configuration. Read-only: limits live
     in the service's `config.rate_limits`; set them in the AI Gateway UI so the app never
     changes throughput on a customer service.
     """
@@ -581,9 +596,9 @@ def t_rate_limits() -> TestResult:
             f"No rate limits on `{fqn}` yet. Add one in the AI Gateway UI "
             f"(config suggests {want}/user/min), then re-run.",
             service=fqn, configured_target=want,
-            note="An exceeded rate limit returns HTTP 429 - this is the hard throughput "
-                 "control, distinct from budget alerts.")
-    return _ok(f"{len(limits)} rate limit(s) enforced on `{fqn}`.",
+            note="HTTP 429 indicates throttling. This check only inspects configured limits; "
+                 "short bursts above a configured limit can occur.")
+    return _ok(f"{len(limits)} rate limit(s) configured on `{fqn}`; enforcement not tested.",
                service=fqn, rate_limits=limits, configured_target=want)
 
 
@@ -719,14 +734,15 @@ def t_gateway_spend_by_model() -> TestResult:
     if internal["rows"]:
         parts.append(f"${internal['total_usd']:,.2f} internal DBU-billed across "
                      f"{len(internal['rows'])} SKU(s)")
-    summary = " + ".join(parts) + f" over 30 days = ${total:,.2f} total AI spend (30d)."
+    summary = " + ".join(parts) + f" over 30 days = ${total:,.2f} spend in the visible reporting scope (30d)."
     if not internal["rows"] and internal["grant_missing"]:
         summary += (" Internal DBU spend is not included - grant SELECT on system.billing "
                     "(optional) to add it.")
     return _ok(summary, rows=combined, external_rows=ext_rows or None,
                internal_rows=internal["rows"] or None, external_usd=round(ext_total, 2),
                internal_usd=internal["total_usd"], total_usd=round(total, 2),
-               internal_grant_missing=internal["grant_missing"], sql=shown_sql)
+               internal_grant_missing=internal["grant_missing"], sql=shown_sql,
+               scope_note="These queries can include other workspaces or services visible to this identity; they are not filtered to the workshop service.")
 
 
 # --------------------------------------------------------------------------- Control
@@ -775,7 +791,7 @@ def t_verify_governed_endpoint() -> TestResult:
         f"Model service `{fqn}` is present.",
         service=fqn,
         rate_limits=bool(conf.get("rate_limits")),
-        inference_table=bool(conf.get("inference_table_config") or conf.get("auto_capture_config")),
+        inference_table=bool(conf.get("inference_table") or conf.get("inference_table_config") or conf.get("auto_capture_config")),
         state=svc.get("state") or svc.get("status"),
     )
 
@@ -848,6 +864,40 @@ def _classify_call(exc: Exception | None, resp: dict | None) -> dict:
             "text": text[:300], "finish_reason": finish}
 
 
+def t_governed_completion() -> TestResult:
+    """Send one benign, tagged request to the service used throughout the core."""
+    service = governed_service_fqn()
+    if not service:
+        return _todo("Configure governed_endpoint.service before sending a workshop prompt.")
+    cfg = get_config()
+    tags = {"project": str(cfg.get("project", {}).get("name", "ai_governance_workshop")),
+            "task": "workshop_permitted_prompt"}
+    w = get_workspace_client()
+    try:
+        response = w.api_client.do(
+            "POST", routing.GATEWAY_CHAT_PATH,
+            headers={routing.REQUEST_TAGS_HEADER: json.dumps(tags)},
+            body={"model": service, "messages": [{"role": "user", "content":
+                  "Explain the purpose of an AI gateway in one short sentence."}], "max_tokens": 96})
+        classification = _classify_call(None, response)
+    except Exception as exc:
+        return _todo("The permitted request did not complete. Check the service name, readiness, "
+                     "and EXECUTE for this identity before retrying.", service=service,
+                     error=str(exc)[:400])
+    if classification["outcome"] != "answered":
+        return _todo("The permitted prompt did not produce an ordinary answer. Review the "
+                     "guardrail and response before marking this outcome Done.", service=service,
+                     classification=classification)
+    choices = (response or {}).get("choices") or []
+    answer = ((choices[0].get("message") or {}).get("content") if choices else None)
+    if not answer:
+        return _todo("The service returned no answer. Inspect the response and retry.", service=service)
+    return _ok("The governed service answered the permitted workshop prompt.", service=service,
+               answer=answer, request_tags=tags, usage=(response or {}).get("usage"),
+               execution_identity="Notebook identity" if os.environ.get(
+                   "DATABRICKS_RUNTIME_VERSION") else "App identity (local: selected profile)")
+
+
 def t_test_guardrail() -> TestResult:
     """Send a prompt containing a blocked keyword to the governed model service; expect a block.
 
@@ -906,10 +956,12 @@ def t_guardrail_activity() -> TestResult:
     try:
         rows = fetchall(sql)
         if not rows:
-            return _todo("Inference table is reachable but shows no blocked/failed requests "
-                         "yet. Send a prompt that should be blocked, then re-run (rows can "
-                         "take up to an hour to land).", table=table, sql=sql)
-        return _ok(f"{len(rows)} blocked/failed request(s) logged in the inference table.",
+            return _todo("Inference table is reachable but has no candidate refusal/failure rows "
+                         "yet. If a blocked test already ran after logging was enabled, retry "
+                         "this report after ingestion rather than repeating prompts. Records "
+                         "can take up to an hour to arrive.", table=table, sql=sql)
+        return _ok(f"{len(rows)} candidate refusal/failure record(s) in the inference table; "
+                   "inspect the status and response before attributing them to a guardrail.",
                    rows=rows, table=table, sql=sql)
     except Exception as e:
         return _fail("Inference table not available yet - enable payload logging on the "
@@ -1080,9 +1132,9 @@ def t_usage_by_project() -> TestResult:
         except Exception as e:  # noqa: BLE001 - freshness is a diagnostic, not the test
             freshness = {"error": str(e)[:200]}
         return _todo(
-            f"No usage tagged `project={proj}` in the last 7 days. Run the Cost routing steps "
-            "(they send the request-tag header), tag the endpoint for the server-side side, "
-            "then re-run.",
+            f"No usage tagged `project={proj}` in the last 7 days. Send the permitted prompt "
+            "in Choice (it sends the request-tag header), then retry this read after ingestion. "
+            "Review service tags separately before using them as a budget filter.",
             rows=[],
             table_freshness=freshness,
             lag_note=("Compare `latest_event_in_table` with `queried_at` before concluding "
@@ -1107,9 +1159,13 @@ def t_audit_scan() -> TestResult:
         if not rows:
             return _todo("No denied or failed calls in the last 24 hours - nothing to review "
                          "yet. Trigger a blocked request, then re-run.", sql=sql)
+        safe_rows = json.loads(re.sub(
+            r"\b(sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})\b",
+            "[REDACTED]", json.dumps(rows[:10], default=str)))
         return _ok(f"{len(rows)} recent denied/failed call(s); {len(leaks)} with "
                    f"secret-shaped arguments.",
-                   rows=rows[:10], suspected_secret_rows=len(leaks), sql=sql)
+                   rows=safe_rows, suspected_secret_rows=len(leaks), sql=sql,
+                   note="Matching secret-shaped strings are redacted from returned rows.")
     except Exception as e:
         return _fail("Audit query failed.", error=str(e)[:600], sql=sql)
 
@@ -1156,7 +1212,7 @@ def t_budget_status() -> TestResult:
     Same two sources as gateway_spend_by_model. external_model_spend is external-only, so on an
     internal-only workspace (the common early-POC case) the dollars a budget governs read $0
     until the optional system.billing grant lets internal DBU spend in. Budgets themselves are
-    created in the account console; alerts are GA, hard "block usage" caps are rolling out.
+    created in the account console; this query does not inspect or test their configured actions.
     """
     ext_sql = load_query("budget_status")  # queries/budget_status.sql
     ext_rows, ext_err = [], None
@@ -1169,9 +1225,9 @@ def t_budget_status() -> TestResult:
     ext_total = sum(float(r.get("usd") or 0) for r in ext_rows)
     shown_sql = _spend_sql_shown(ext_sql, internal)
     combined = _combined_spend_rows(ext_rows, internal["rows"])
-    console_note = ("Create the budget and its thresholds in the account console. Alerts are "
-                    "GA; hard 'block usage' caps are rolling out, so confirm availability on "
-                    "this account before promising hard enforcement.")
+    console_note = ("Review the budget filters, thresholds, recipients and actions in the "
+                    "account console. Supported Unity Gateway budgets can block usage; "
+                    "this spend query does not verify budget scope, alerts or blocking.")
 
     if not combined:
         if ext_err and internal["grant_missing"]:
@@ -1189,8 +1245,8 @@ def t_budget_status() -> TestResult:
         parts.append(f"${ext_total:,.2f} external")
     if internal["rows"]:
         parts.append(f"${internal['total_usd']:,.2f} internal DBU-billed")
-    summary = (" + ".join(parts) + f" over 30 days = ${total:,.2f} the budget governs, across "
-               f"{len(combined)} model/SKU row(s).")
+    summary = (" + ".join(parts) + f" over 30 days = ${total:,.2f} available spend, across "
+               f"{len(combined)} model/SKU row(s). This check does not inspect budget configuration or actions.")
     if not internal["rows"] and internal["grant_missing"]:
         summary += (" Internal DBU spend is not included - grant SELECT on system.billing "
                     "(optional) to add it.")
@@ -1369,8 +1425,8 @@ def t_path_coverage_check() -> TestResult:
 def t_rate_limit_429_demo() -> TestResult:
     """Send a small burst to the governed endpoint and try to trip the rate limit (HTTP 429).
 
-    The hard cost control: an exceeded rate limit returns 429 immediately, unlike a budget alert
-    which does not block. Two honest caveats are baked into the messaging: rate-limit changes can
+    A 429 response demonstrates throttling for this identity and request path. Short bursts can
+    exceed configured limits, and budget behavior depends on its configured action. Two honest caveats are baked into the messaging: rate-limit changes can
     take up to ~1-2 hours to take effect, and the limit must apply to THIS app's calling identity
     (its service principal) or be endpoint-wide, or the burst will not trip it. Never raises;
     each request's outcome is captured.
@@ -1414,7 +1470,7 @@ def t_rate_limit_429_demo() -> TestResult:
     }
     if throttled:
         return _ok(f"Rate limit enforced - {throttled}/{burst} request(s) returned HTTP 429. "
-                   "This is the hard throughput control (a budget alert does not block).",
+                   "This demonstrates throttling for this identity and request path.",
                    **detail)
     return _todo(
         f"Sent {burst} request(s) to `{name}` with no 429. Set a low per-user rate limit in the "
@@ -2100,13 +2156,15 @@ def t_agent_versions() -> TestResult:
                      "as a UC model (previous step), then re-run.", schema=f"{cat}.{sch}")
     out = []
     for m in models[:20]:
+        version_error = None
         try:
             versions = len(list(w.model_versions.list(full_name=m.full_name)))
-        except Exception:  # noqa: BLE001
-            versions = 0
+        except Exception as exc:  # noqa: BLE001
+            versions = None
+            version_error = str(exc)[:200]
         out.append({"model": m.full_name, "owner": getattr(m, "owner", None),
-                    "versions": versions})
-    versioned = [x for x in out if x["versions"] > 0]
+                    "versions": versions, "version_error": version_error})
+    versioned = [x for x in out if x["versions"] and x["versions"] > 0 and x["owner"]]
     detail = {"schema": f"{cat}.{sch}", "agents": out}
     if not versioned:
         return _todo(f"{len(out)} registered agent(s), but none have a logged version yet. Log a "
@@ -2411,8 +2469,8 @@ def t_cost_task_usage() -> TestResult:
         except Exception as e:  # noqa: BLE001 - freshness is a diagnostic, not the test
             freshness = {"error": str(e)[:200]}
         return _todo(
-            "No task-tagged usage in the last 7 days. Run the Cost routing steps (they stamp a "
-            "`task` tag on every model call), then re-run - allow for ingestion lag.",
+            "No task-tagged usage in the last 7 days. Send the permitted prompt in Choice "
+            "(it stamps a task tag), then retry this read after allowing for ingestion lag.",
             rows=[], table_freshness=freshness,
             lag_note=("system.ai_gateway.usage is not real-time (a 13-21 minute lag was observed "
                       "on a reference workspace). If the gap covers when the routing steps ran, "
@@ -2439,6 +2497,7 @@ REGISTRY: dict[str, Callable[[], TestResult]] = {
     "create_governed_endpoint": t_create_governed_endpoint,
     "verify_governed_endpoint": t_verify_governed_endpoint,
     "test_guardrail": t_test_guardrail,
+    "governed_completion": t_governed_completion,
     "guardrail_activity": t_guardrail_activity,
     "create_mcp_policy": t_create_mcp_policy,
     "test_mcp_policy": t_test_mcp_policy,
@@ -2492,4 +2551,18 @@ def run_test(name: str) -> TestResult:
         result["api_index"] = API_INDEX
         if doc.get("note"):
             result["api_note"] = doc["note"]
+    result["check_kind"] = {
+        "connection": "readiness", "workspace_context": "readiness",
+        "governed_completion": "observed request", "test_guardrail": "observed request",
+        "pii_mask_vs_block": "observed request; inspect configuration to attribute behavior",
+        "guardrail_block_shape": "observed request", "rate_limit_429_demo": "observed requests",
+        "mcp_policy_enforcement": "synthetic policy-function evaluation",
+        "create_mcp_policy": "SQL function creation; not live attachment",
+        "pii_safety_readiness": "readiness", "telemetry_readiness": "readiness",
+        "gateway_spend_by_model": "telemetry query", "budget_status": "spend query; not budget verification",
+        "usage_by_project": "telemetry query", "cost_task_usage": "telemetry query",
+        "coding_agent_route_check": "telemetry query", "coding_agent_usage": "telemetry query",
+        "audit_scan": "telemetry query and pattern scan", "guardrail_activity": "telemetry query",
+        "routing_compare": "model calls and cost projection; quality not evaluated",
+    }.get(name, "inspection; read the result details for its scope")
     return result

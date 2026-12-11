@@ -81,7 +81,7 @@ export default function Prerequisites({ onProgressChange }: { onProgressChange: 
       <PageHeader
         eyebrow="Before the workshop"
         title="Prerequisites"
-        lead="What to have in place before the workshop, tagged by persona. The session needs as few as three people - an account admin, a business champion, and a technical champion. Long-lead items need an admin and take days, so start those about a week out."
+        lead="Prepare access with your administrator, then follow the workshop on your own or with a team. One person can hold several roles. Start account-level setup about a week ahead."
       />
       <div className="mx-auto max-w-4xl px-8 py-12 lg:px-14">
 
@@ -141,7 +141,7 @@ export default function Prerequisites({ onProgressChange }: { onProgressChange: 
             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#1E7E34]" />
             <div className="text-sm leading-relaxed text-navy">
               <span className="font-semibold">Hard blockers - all {blockers.length} confirmed.</span>{" "}
-              Unity Catalog and Unity Gateway are in place - you're clear to schedule the workshop.
+              These checklist confirmations do not test access. Run Check readiness on Start here next.
             </div>
           </div>
         ) : (
@@ -152,7 +152,7 @@ export default function Prerequisites({ onProgressChange }: { onProgressChange: 
                 Hard blockers - {blockersUnmet.length} of {blockers.length} still open.
               </span>{" "}
               The workshop cannot run until these are met: without Unity Catalog and Unity Gateway
-              there is nothing to govern. Confirm them (checked below) before scheduling.
+              there is nothing to govern. Complete them before starting the core.
             </div>
           </div>
         )

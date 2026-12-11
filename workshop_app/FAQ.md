@@ -1,111 +1,67 @@
-# AI Governance Workshop - FAQ
+# AI Governance Workshop: questions and answers
 
-Common questions about the hands-on workshop. This file is readable directly in the repo
-and is also rendered in the app under **FAQ**.
+## Where should a new participant start?
 
-## What is this workshop?
-
-A guided, hands-on session where the customer's platform team stands up a **governed AI
-control plane** on their own workspace - organized around three pillars: **choice, cost,
-and control**. Each step has a concept, a live "Try It" test against the workspace, and a
-"Verify" check that proves the control fired.
+Open **Start here** in the app or read [the customer walkthrough](https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/START_HERE.md). It covers preparation, setup, readiness, the core, results, and recovery. You can run the workshop independently once an administrator supplies the required access.
 
 ## How long does it take?
 
-Three phases, and the middle one is the only day in a room:
+Allow 120 minutes for the core after preparation. This includes an introduction/readiness check, Control (35 minutes), Choice (20), Cost (30), results (15), and a recovery buffer (10). Readiness and introduction share the first 10 minutes.
 
-| Phase | Duration | What happens |
-|---|---|---|
-| **Prerequisites** | ~1 week | Entitlements, grants, previews, pilot users - mostly waiting on admins |
-| **Workshop** | **2 hours hands-on + a short slide intro** | Test and validate live in your own workspace |
-| **Follow-up** | 1–2 weeks | Close what didn't land on the day |
+Start account access and feature preparation about a week ahead. First-time deployment takes separate time. Each optional tactical quickstart targets 15–30 minutes after its own preparation. Longer labs remain optional.
 
-Each optional **accelerator** is a ~2-hour add-on on one customer need - run the one that
-matches your priority, not all six.
+## What will the core demonstrate?
 
-## Why isn't <capability> in the workshop?
+Create one model service, review access, send a guardrail test, call the governed service name with a permitted prompt, and inspect available cost and usage evidence. A model service gives your model a Unity Catalog name with its own controls.
 
-Two hours is 14 core steps, so the workshop proves a **governed path
-works** rather than covering every Gateway feature. Some things are deliberately left out:
-taking inventory of your current estate (pre-work over your own endpoints and spend), the
-full migration sequence (run in parallel over weeks - there is no in-place rename), network
-configuration like PrivateLink and egress policies (account-level infrastructure), and
-passthrough mode (an escape hatch that loses cost tracking, rate limits, and policies).
+Every activity explains what the result supports. The rate-limit check reads configuration; it does not generate an HTTP 429. The budget query reads spend; it does not inspect budget filters, configured actions, or alert delivery. Record manual evidence separately.
 
-None of that is lost - it's in the detailed field guides for adopting Unity Gateway fresh,
-or migrating from a previous Databricks or external gateway:
+## Does a passing check mark an activity Done?
 
-- **Unity Gateway Adoption Guide** - target state, object model, Unity Catalog layout,
-  telemetry, budgets, network.
-- **Unity Gateway Migration Guide** - the phase-by-phase sequence off legacy Model Serving
-  or a third-party gateway (LiteLLM, Portkey, Kong, APIM), plus production-readiness and
-  rollback checklists.
+No. Inspect the evidence, save notes, and select **Done** yourself. **N/A** means outside your scope. **Add to POC** means follow-up work; POC stands for proof of concept. A successful configuration query can still leave the activity outcome unconfirmed.
 
-Ask your Databricks team for both.
+## Which identity makes the calls?
 
-## Do I need admin access to the workspace?
+App checks normally run as the app's service principal, its application identity. Some MCP activities can run on behalf of the signed-in user when authorization supports that path. Notebook checks run as the notebook identity. Do not treat one identity's permissions as proof of another's access.
 
-Yes for the setup steps (creating the governed endpoint, configuring guardrails in the AI
-Gateway UI, account-console budgets). The prerequisites list the exact entitlements; confirm
-them before the day so the room isn't blocked.
+## Do participants need administrator access?
 
-## What are the prerequisites?
+An administrator needs to arrange some preparation, grants, and account-level budget review. A service owner needs the privileges required to create or configure the workshop service. A participant can then follow the instructions independently. Missing permissions should become named blockers with owners, rather than broad administrative grants just to pass an exercise.
 
-- Unity Gateway (Beta) enabled
-- Workspace Unity Catalog enabled with foundation models
-- Serverless compute enabled
-- A SQL warehouse the app can use
-- Unity Catalog groups ready for the pilot users
+## Why does health pass while an activity fails?
 
-## How is my progress tracked?
+`/api/health` checks required configuration values. It does not test SQL access, model availability, system-table grants, or durable storage. Run **Check readiness** on Start here, then inspect the results from each activity.
 
-Progress is stored in a JSON file on a Unity Catalog volume on the deployment - no database
-required. The app is deployed once per workshop, so there is a single set of progress and
-nothing to identify. You can pause and resume; nothing is lost between sessions.
+## Why are usage or audit reports empty?
 
-A step can end in one of three states, and the distinction is deliberate: **done** (proved),
-**action needed** (the step ran, but nothing is proven yet - a guided UI action, or a
-telemetry query with no data yet), and **failed**. "Action needed" is never counted as
-complete, so the progress bar and the exported report stay honest.
+The workspace may have no matching records, the query may cover a different identity/tag/time range, access may be missing, or telemetry may not have arrived. Review the error and freshness details. Retry read-only reports later rather than repeatedly generating prompts.
 
-## What are the "Try It" and "Verify" actions actually doing?
+Internal-model spend needs `system.billing` access. External-provider dollar reporting alone does not include internal DBU spend. DBU means Databricks Unit. Read each report's pricing basis before treating a figure as an invoice amount.
 
-They run real checks against the connected workspace - listing serving endpoints, creating a
-governed endpoint, querying system/inference tables, creating an MCP policy function, etc.
-They're read-mostly and safe; anything destructive is surfaced as a guided manual step instead.
+## Do budgets block usage? Are rate limits exact ceilings?
 
-## Why do some steps say "MANUAL (UI)"?
+Supported Unity Gateway budgets can block usage when configured to do so. Behavior depends on the budget's resource type, filters, thresholds, and action. The workshop spend query does not verify those settings. Rate limits can allow short bursts above their configured value; an HTTP 429 demonstrates throttling for the tested identity and path.
 
-A few controls aren't yet available through the API (e.g. attaching a guardrail or a service
-policy in the AI Gateway UI, or creating an account-console budget). Those are marked MANUAL
-with a deep link to the exact place in the workspace to complete them.
+See the [official product evidence](https://github.com/databricks-solutions/ai-governance/blob/main/workshop_app/docs/PRODUCT_EVIDENCE.md) and check your account's actual configuration before making enforcement claims.
 
-## What are the six accelerators?
+## How does progress survive a pause?
 
-Each is **additive** to the core - it covers only what the core workshop does not:
+The app attempts to write one shared progress record to a Unity Catalog volume. Everyone using that deployment shares the record. If storage fails, progress can remain only in memory, so export before leaving and confirm saved progress after reopening. Prerequisite checklist ticks stay in the browser separately.
 
-- **MCPs** - managed vs external MCP, UC grants, on-behalf-of identity, tool poisoning, telemetry.
-- **Agents** - register, version, own, trace, evaluate, and manage an agent's lifecycle.
-- **Coding** - route dev-agent traffic through the Gateway, add smart routing and Omnigent above
-  the harness, prove it lands there, and attribute per developer.
-- **Providers** - add an outside provider (Bedrock/OpenAI/Anthropic), secure credentials, bind it,
-  migrate + attribute it, verify cost, ban/fail it over.
-- **Policies** - mask vs block, block delivery, path coverage, effectiveness, prompt-injection, groundedness, custom policies.
-- **Skills** - build, govern, and deploy Agent Skills in Genie Code with a tiered registry.
+The notebook uses its own results in the Python session. Save its exports before restarting compute and follow its restore instructions to resume. Notebook results do not update the app's progress.
 
-## What do I get at the end?
+## How do optional tasks enter the report?
 
-Export the outcomes from the Walkthrough page:
+On **Outcomes**, select zero or more follow-up tasks. The report includes the core, selected quickstarts, and included extensions. Selecting an untouched task adds its quickstart criteria; deselecting it preserves saved results but omits that task from the report. Historical core extension results remain visible.
 
-- a per-step **report** (`.md`) - every step with its status and notes, grouped by pillar,
-  with the incomplete items listed as next steps. This is the leave-behind.
-- an **outcomes.json** - the same data machine-readable (`schema_version` 2), for follow-up.
+## Can notes and results prove production readiness?
 
-Both include the accelerators. The incomplete items are
-the follow-up list: they become the 1–2 weeks of work after the workshop, and they are the
-reason the app distinguishes "action needed" from "done".
+The exports document the evidence and unfinished work from this workshop. They do not replace a production evaluation, security review, or sign-off. Save evidence notes on the activity card or expand its row on Outcomes, then export the POC document as Markdown/PDF and the outcomes JSON (schema version 3).
 
-## Where do I report a bug or request a feature?
+## What does cleanup remove?
 
-Use the links in the sidebar (Repository · Submit feature request · File an issue), or open an
-issue on the repo directly.
+**Reset workshop progress** clears shared progress and task selections, not services, policies, grants, or tables. Export first. Before removing resources, confirm their ownership and dependencies and keep audit records your organization requires. Follow the walkthrough's cleanup sequence; never delete a shared catalog or warehouse as workshop cleanup.
+
+## Where can a participant report a problem?
+
+Use the repository issue links in the app or [open an issue](https://github.com/databricks-solutions/ai-governance/issues/new/choose). Include the activity, error, and relevant configuration without credentials. Databricks support does not cover the workshop content; maintainers help on a best effort basis.

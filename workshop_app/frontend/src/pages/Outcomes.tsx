@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, Target, ChevronDown } from "lucide-react";
-import { groupCounts, stepOutcome, type Pillar, type ProgressMap, type Step } from "@/lib/api";
+import { api, scopedSteps, groupCounts, stepOutcome, type WorkshopScope, type Pillar, type ProgressMap, type Step } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import OutcomeControls from "@/components/OutcomeControls";
 import ExportPanel from "@/components/ExportPanel";
+import EvidenceNotes from "@/components/EvidenceNotes";
 import ResetPanel from "@/components/ResetPanel";
 import { Pill } from "@/components/ui";
 import { cn } from "@/lib/cn";
@@ -16,20 +17,33 @@ export default function Outcomes({
   pillars,
   accelerators,
   progress,
+  scope,
   onProgressChange,
 }: {
   pillars?: Pillar[];
   accelerators?: Pillar[];
   progress: ProgressMap;
+  scope?: WorkshopScope;
   onProgressChange: () => void;
 }) {
-  // Which accelerator to show alongside the core. Default to the in-scope one when a scope was
-  // imported (exactly one accelerator still has non-N/A steps); otherwise show core only.
-  const [selectedAccel, setSelectedAccel] = useState<string>(() => {
-    const accs = accelerators ?? [];
-    const withApplicable = accs.filter((a) => a.steps.some((s) => !stepOutcome(progress[s.id]).na));
-    return withApplicable.length === 1 ? withApplicable[0].id : "";
-  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [selection, setSelection] = useState(scope);
+  useEffect(() => { setSelection(scope); }, [scope]);
+  async function toggleAccelerator(id: string) {
+    const previous = selection ?? scope;
+    if (!previous) return;
+    const next = { ...previous, accelerator_ids: previous.accelerator_ids.includes(id)
+      ? previous.accelerator_ids.filter((s) => s !== id) : [...previous.accelerator_ids, id] };
+    setSelection(next);
+    setBusy(true);
+    setError("");
+    try {
+      setSelection(await api.setScope(next));
+      onProgressChange();
+    } catch (e) { setSelection(previous); setError(String(e)); }
+    finally { setBusy(false); }
+  }
 
   if (!pillars) {
     return (
@@ -39,10 +53,9 @@ export default function Outcomes({
     );
   }
 
-  // Filter view only: core pillars always show; the dropdown adds one accelerator's outcomes.
   const accels = accelerators ?? [];
-  const selectedGroup = accels.find((a) => a.id === selectedAccel) || null;
-  const groups = [...pillars, ...(selectedGroup ? [selectedGroup] : [])];
+  const groups = [...pillars, ...accels.filter((a) => selection?.accelerator_ids.includes(a.id))]
+    .map((g) => ({ ...g, steps: scopedSteps(g, progress, selection) }));
   let done = 0;
   let applicable = 0;
   let na = 0;
@@ -66,7 +79,7 @@ export default function Outcomes({
       <PageHeader
         eyebrow="Track & follow up"
         title="Outcomes"
-        lead="Every core and accelerator step in one checklist. Tick Done as you run each activity - you don't have to use the interactive Try-It buttons. Running a step's Try-It marks it Done here automatically, and these ticks sync with the step cards on each page and feed the exported outcomes."
+        lead="Every core and accelerator step in one checklist. Tick Done as you run each activity - you don't have to use the interactive Try-It buttons. Review the evidence and mark Done yourself. These selections sync with the step cards and exports."
       />
       <div className="mx-auto max-w-4xl px-8 py-12 lg:px-14">
         {/* Overall summary */}
@@ -76,8 +89,8 @@ export default function Outcomes({
               {done} of {applicable} applicable steps achieved ({pct}%)
             </div>
             <div className="mt-0.5 text-xs text-muted">
-              A step is achieved when its Try-It test passed or you marked it Done. N/A steps are
-              excluded from the count.
+              A step is achieved when you confirm its outcome and mark it Done. N/A steps are
+              excluded from the count. These totals include the readiness activity.
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -93,15 +106,14 @@ export default function Outcomes({
             <h2 className="font-semibold text-navy">Track each item toward a POC doc</h2>
           </div>
           <p className="mb-3 max-w-3xl text-sm leading-relaxed text-muted">
-            The workshop proves each control live on your workspace. Getting to{" "}
+            The workshop records what each activity demonstrates on your workspace. Getting to{" "}
             <span className="font-semibold text-navy">production</span> means turning whatever you
             couldn't finish in the room into a tracked punch list - a{" "}
             <span className="font-semibold text-navy">POC doc</span>. Mark every step as you go:
           </p>
           <ul className="mb-3 max-w-3xl space-y-1.5 text-sm leading-relaxed text-muted">
             <li>
-              <span className="font-semibold text-[#1E7E34]">Done</span> - proven on this workspace;
-              nothing more to do.
+              <span className="font-semibold text-[#1E7E34]">Done</span> - you confirmed this activity against its stated evidence; keep its limitations in your notes.
             </li>
             <li>
               <span className="font-semibold text-navy">N/A</span> - out of scope for this customer;
@@ -114,29 +126,18 @@ export default function Outcomes({
             </li>
           </ul>
           <p className="max-w-3xl text-sm leading-relaxed text-muted">
-            Export the report below as the POC-doc leave-behind - it lists every step with its
-            status, the incomplete items as next steps, and everything flagged for POC. Work that
-            list down to zero to reach production.
+            Export the report below - it lists the selected activities with their
+            status, the incomplete items as next steps, and everything flagged for POC. Use that list to plan the additional work and approvals your production rollout needs.
           </p>
         </div>
 
         {accels.length > 0 && (
-          <div className="mb-6 flex flex-wrap items-center gap-3 rounded-2xl border border-navy/10 bg-white p-4">
-            <span className="text-sm font-semibold text-navy">Accelerator</span>
-            <select
-              value={selectedAccel}
-              onChange={(e) => setSelectedAccel(e.target.value)}
-              className="rounded-lg border border-navy/20 bg-oat px-3 py-2 text-sm text-navy"
-            >
-              <option value="">None (core only)</option>
-              {accels.map((a) => (
-                <option key={a.id} value={a.id}>{a.title}</option>
-              ))}
-            </select>
-            <span className="text-xs text-muted">
-              Shows the core outcomes plus the selected accelerator's - pick the one this workshop runs.
-            </span>
-          </div>
+          <fieldset className="mb-6 space-y-3 rounded-2xl border border-navy/10 bg-white p-4" disabled={busy || !scope}>
+            <legend className="px-2 font-semibold text-navy">Optional follow-up tasks</legend>
+            <p className="text-xs text-muted">Select any tasks to include in the checklist and exports. Deselecting a task keeps its saved results.</p>
+            {accels.map((a) => <label key={a.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!selection?.accelerator_ids.includes(a.id)} onChange={() => toggleAccelerator(a.id)} />{a.title} {a.duration_minutes ? `(${a.duration_minutes} min)` : ""}</label>)}
+            {error && <p role="alert" className="text-sm text-lava">Could not save task selection: {error}</p>}
+          </fieldset>
         )}
 
         <div className="flex flex-col gap-6">
@@ -226,8 +227,8 @@ function OutcomeRow({
           </button>
         )}
       </div>
-      {open && step.outcome && (
-        <p className="px-4 pb-4 text-xs leading-relaxed text-muted">{step.outcome}</p>
+      {open && (
+        <div className="px-4 pb-4 text-xs leading-relaxed text-muted"><p>{step.outcome}</p><EvidenceNotes stepId={step.id} pillarId={groupId} notes={saved?.notes} onChange={onProgressChange} /></div>
       )}
     </div>
   );

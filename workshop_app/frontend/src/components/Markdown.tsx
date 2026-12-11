@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createElement, type ReactNode } from "react";
 
 // The one markdown renderer for the whole app.
 //
@@ -172,11 +172,7 @@ export default function Markdown({
           : level === 2
             ? "mt-6 text-xl font-semibold text-navy"
             : "mt-4 text-base font-semibold text-navy";
-      out.push(
-        <div key={key++} className={cls}>
-          {H(h[2])}
-        </div>,
-      );
+      out.push(createElement(`h${Math.min(level + 1, 6)}`, { key: key++, className: cls }, H(h[2])));
       i++;
       continue;
     }

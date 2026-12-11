@@ -1,258 +1,348 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # AI Governance Workshop - core walkthrough (no app)
+# MAGIC # Start here: AI Governance Workshop without the app
 # MAGIC
-# MAGIC The 14 core steps (Choice · Cost · Control) run by hand, so you can deliver the workshop
-# MAGIC without deploying the app. Everything here targets **your own** workspace and account -
-# MAGIC the SDK talks to your workspace API, SQL runs on your warehouse, and the SQL comes from
-# MAGIC the same [`workshop_app/queries/*.sql`](../workshop_app/queries) files the app uses.
+# MAGIC Follow the numbered path in [reference/README.md](README.md). Prepare access first,
+# MAGIC then run setup, readiness, Control, Choice, Cost, and the results cells below.
+# MAGIC This notebook loads the same instructions and executable checks as the app.
+# MAGIC Calls run as **your notebook identity**, not an app service principal. Results stay separate.
 # MAGIC
-# MAGIC Read-only unless a cell says otherwise. Guardrails, rate limits, budgets, and attaching an
-# MAGIC MCP policy are set by **you** in the UI - those cells describe the action and verify it.
+# MAGIC Run each activity's instruction cell before its check. Live checks start **off**.
+# MAGIC Enabling them allows SQL/API reads and two short model prompts in the default core.
+# MAGIC Configure the workshop-only service and guardrail manually when the instructions ask.
+# MAGIC Do not use Run All as a substitute for the manual activities.
 
 # COMMAND ----------
 
-# MAGIC %pip install databricks-sdk --quiet
+# MAGIC %md
+# MAGIC ## 1. Setup
+# MAGIC Clone the complete repository into a Databricks Git folder, open this notebook there,
+# MAGIC and attach supported Python compute. The compute must reach your SQL warehouse and
+# MAGIC workspace APIs. The package-install cell needs access to your Python package registry.
+# MAGIC The notebook does not deploy an app, create a schema, or grant permissions.
+
+# COMMAND ----------
+
+# MAGIC %pip install -r ../workshop_app/requirements.txt
 
 # COMMAND ----------
 
 import json
 import os
 from pathlib import Path
+import sys
+from datetime import datetime, timezone
+
+import yaml
+from IPython.display import Markdown, display as show
+
+# Locate the full checkout; importing a single notebook without the repo is insufficient.
+repo = next((p for p in [Path.cwd(), *Path.cwd().parents]
+             if (p / "workshop_app/config/steps.yaml").exists()), None)
+if repo is None:
+    raise RuntimeError("Open this notebook from the full repository's reference Git folder.")
+
+# Set these widgets before running the configuration cell.
+dbutils.widgets.text("warehouse_id", "", "SQL warehouse ID")
+dbutils.widgets.text("catalog", "", "Existing catalog")
+dbutils.widgets.text("schema", "workshop", "Existing workshop schema")
+dbutils.widgets.text("service", "governed", "Workshop model service")
+dbutils.widgets.text("results_directory", "", "Optional existing /Volumes/... export directory")
+dbutils.widgets.dropdown("restore_saved_results", "no", ["no", "yes"], "Restore a previous notebook export")
+dbutils.widgets.dropdown("run_live_checks", "no", ["no", "yes"], "Run live checks (SQL/API/model usage)")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 2. Configure and check readiness
+# MAGIC Set the warehouse ID, existing catalog/schema, and model-service name in the widgets.
+# MAGIC Ask the schema owner to create a dedicated workshop schema if needed. Select available
+# MAGIC model destinations in workshop_app/config/workshop.yaml before creating your service.
+# MAGIC Set run_live_checks to yes when ready to make workspace calls, then run this cell again.
+# MAGIC Review the printed workspace URL before proceeding. No CLI profile applies inside a
+# MAGIC Databricks notebook: its execution identity supplies authentication.
+
+# COMMAND ----------
+
+required = {key: dbutils.widgets.get(key).strip() for key in ("warehouse_id", "catalog", "schema", "service")}
+if any(not value for value in required.values()):
+    raise ValueError("Fill warehouse_id, catalog, schema, and service widgets before continuing.")
 
 from databricks.sdk import WorkspaceClient
 
-dbutils.widgets.text("warehouse_id", "", "SQL warehouse id")
-dbutils.widgets.text("catalog", "", "Catalog")
-dbutils.widgets.text("schema", "ai_governance_workshop", "Schema")
-dbutils.widgets.text("project_tag", "ai_governance_workshop", "Project tag value")
+workspace = WorkspaceClient()
+# Databricks Runtime normally supplies this variable. Do not set it to impersonate a runtime locally.
+if not os.environ.get("DATABRICKS_RUNTIME_VERSION"):
+    raise RuntimeError("Run this notebook on Databricks Runtime; use an explicit profile for local tools.")
 
-WAREHOUSE_ID = dbutils.widgets.get("warehouse_id")
-CATALOG = dbutils.widgets.get("catalog")
-SCHEMA = dbutils.widgets.get("schema")
-PROJECT = dbutils.widgets.get("project_tag")
+os.environ["DATABRICKS_WAREHOUSE_ID"] = required["warehouse_id"]
+os.environ["WORKSHOP_CATALOG"] = required["catalog"]
+os.environ["WORKSHOP_SCHEMA"] = required["schema"]
+sys.path.insert(0, str(repo / "workshop_app"))
+from server import config
+config.get_config.cache_clear()
+settings = config.get_config()
+settings["governed_endpoint"]["service"] = required["service"]
+from server.tests_registry import run_test
+from server.poc import build_poc_doc, render_markdown
 
-w = WorkspaceClient()
-HOST = (w.config.host or "").rstrip("/")
-
-
-def _find_queries_dir() -> Path:
-    """Locate workshop_app/queries by walking up from the working directory."""
-    here = Path(os.getcwd()).resolve()
-    for base in [here, *here.parents]:
-        cand = base / "workshop_app" / "queries"
-        if cand.is_dir():
-            return cand
-    raise FileNotFoundError(
-        "Could not find workshop_app/queries - run this notebook from inside the repo checkout."
-    )
-
-
-QUERIES = _find_queries_dir()
+content = yaml.safe_load((repo / "workshop_app/config/steps.yaml").read_text())
+activities = {step["id"]: (group, step) for group in content["pillars"] for step in group["steps"]}
+# Preserve results when rerunning a cell in the same Python session. Export before a restart.
+results = globals().get("results", {})
+print("Workspace:", workspace.config.host)
+print("Notebook identity:", workspace.current_user.me().user_name)
+print("Workshop service:", config.governed_service_fqn())
+print("Live checks:", dbutils.widgets.get("run_live_checks"))
 
 
-def load_query(name: str, **subs: str) -> str:
-    sql = (QUERIES / f"{name}.sql").read_text()
-    for k, v in subs.items():
-        sql = sql.replace("${" + k + "}", v)
-    return sql
+def instructions(step_id):
+    group, step = activities[step_id]
+    text = step["concept"].replace("app identity", "notebook identity").replace("app service principal", "notebook identity").replace("this app", "this notebook")
+    show(Markdown(f"## {step['title']} ({step['duration_minutes']} min)\n\n" + text))
+    show(Markdown("**Notebook action:** instructions that name an app button map to the action or verification printed by the following `check(...)` cell. Manual workspace/account-console actions still happen in Databricks. Pause between manual setup and checks. Use the `confirm(...)` line to record Done, N/A, or follow-up work; this notebook has no app navigation buttons."))
+    print("Location:", step.get("where"), "| Checks run as your notebook identity.")
 
 
-def run_sql(sql: str):
-    """Run SQL on the configured warehouse and return list[dict]."""
-    from databricks.sdk.service.sql import StatementState
-    resp = w.statement_execution.execute_statement(
-        warehouse_id=WAREHOUSE_ID, statement=sql, wait_timeout="50s"
-    )
-    while resp.status.state in (StatementState.PENDING, StatementState.RUNNING):
-        resp = w.statement_execution.get_statement(resp.statement_id)
-    if resp.status.state != StatementState.SUCCEEDED:
-        raise RuntimeError(resp.status.error.message if resp.status.error else resp.status.state)
-    cols = [c.name for c in resp.manifest.schema.columns] if resp.manifest and resp.manifest.schema else []
-    rows = resp.result.data_array if (resp.result and resp.result.data_array) else []
-    return [dict(zip(cols, r)) for r in rows]
+def check(step_id):
+    if dbutils.widgets.get("run_live_checks") != "yes":
+        print("Live checks are off. Read the instructions first, then set run_live_checks=yes.")
+        return
+    _, step = activities[step_id]
+    record = results.setdefault(step_id, {"outcome": None, "notes": "", "checks": {}})
+    for kind in ("action", "verify"):
+        action = step.get(kind, {})
+        if not action.get("test"):
+            continue
+        result = run_test(action["test"])
+        record["checks"][kind] = result
+        print(action["label"] + ":")
+        print(json.dumps(result, indent=2, default=str))
+        # Stop after an unsuccessful prerequisite rather than calling dependent checks blindly.
+        if not result.get("ok") or result.get("status") == "action_required":
+            print("Resolve this result, then rerun this activity. Leave its outcome unconfirmed.")
+            break
 
-# COMMAND ----------
 
-# MAGIC %md ## Choice 1 - Connect
-
-# COMMAND ----------
-
-me = w.current_user.me()
-print("Connected as:", me.user_name, "| host:", HOST)
-print("Warehouse check:", run_sql("SELECT 1 AS ok"))
-
-# COMMAND ----------
-
-# MAGIC %md ## Choice 2 - Inventory endpoints
-
-# COMMAND ----------
-
-eps = list(w.serving_endpoints.list())
-print(f"{len(eps)} serving endpoints:")
-for e in eps[:50]:
-    print(" -", e.name)
+def confirm(step_id, outcome, notes):
+    """Explicitly confirm evidence; checks never mark an outcome complete automatically."""
+    if step_id not in activities or outcome not in ("done", "na", "poc"):
+        raise ValueError("Use a known step ID and outcome done, na, or poc.")
+    if not notes.strip():
+        raise ValueError("Record evidence or a blocker in notes.")
+    record = results.setdefault(step_id, {"checks": {}})
+    record.update(outcome=outcome, notes=notes)
+    print("Recorded:", step_id, outcome)
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Choice 2b - v1 (legacy) vs v3 (model service) split
-# MAGIC A call naming a legacy endpoint lands with `service_name` NULL (v1); a model-service FQN
-# MAGIC lands with `service_name` set (v3). Any **v1** row is traffic that breaks at the killswitch.
+# MAGIC ### Resume a previous session before starting activities
+# MAGIC For a new workshop, keep restore_saved_results set to no. To resume, set results_directory
+# MAGIC to the directory holding your notebook export, set restore_saved_results to yes, and run
+# MAGIC this cell before any activity or export cell. Review the restored notes and confirmations.
+# MAGIC Then set restore_saved_results back to no. Rerunning restore replaces notebook results.
+# MAGIC Checks still use the current notebook identity; previous evidence records earlier work.
 
 # COMMAND ----------
 
-rows = run_sql(load_query("endpoint_inventory_v1_v3", days="30"))
-for r in rows:
-    print(r)
-v1 = [r for r in rows if str(r.get("gateway_path", "")).startswith("v1")]
-print(f"\n{len(v1)} target(s) still on the v1 path - migrate these to a model service.")
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Choice 3 - Model services (the governed object)
-# MAGIC Client contract moves together: base URL `/serving-endpoints` → `/ai-gateway/mlflow/v1`,
-# MAGIC and model `<endpoint-name>` → `<catalog>.<schema>.<service>`. No in-place rename.
-
-# COMMAND ----------
-
-try:
-    svc = w.api_client.do("GET", "/api/2.1/unity-catalog/model-services")
-    names = [s.get("name", "").split("/", 1)[-1] for s in (svc or {}).get("model_services", [])]
-    print(f"{len(names)} model service(s):")
-    for n in names[:20]:
-        print(" -", n)
-except Exception as e:
-    print("Could not list model services (Unity AI Gateway may not be enabled):", str(e)[:200])
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Cost 5 - Routing compare (the custom-router idea)
-# MAGIC Send one prompt to each tier and compare tokens. The app adds a classifier that picks the
-# MAGIC cheapest sufficient tier; here we just show the spread. Retarget endpoints to your workspace.
-
-# COMMAND ----------
-
-TIERS = {
-    "cheap": "databricks-meta-llama-3-1-8b-instruct",
-    "mid": "databricks-meta-llama-3-3-70b-instruct",
-    "frontier": "databricks-claude-sonnet-4-5",
-}
-PROMPT = "Summarize the key cost drivers of running large language models in production."
-
-for tier, endpoint in TIERS.items():
-    try:
-        # The gateway chat path accepts a plain endpoint name in `model` and, unlike the SDK's
-        # query(), can carry the request-tag header used for per-project attribution.
-        resp = w.api_client.do(
-            "POST", "/ai-gateway/mlflow/v1/chat/completions",
-            headers={"Databricks-Ai-Gateway-Request-Tags": json.dumps({"project": PROJECT})},
-            body={"model": endpoint, "messages": [{"role": "user", "content": PROMPT}]},
-        )
-        usage = (resp or {}).get("usage", {})
-        print(f"{tier:9} {endpoint:45} tokens={usage.get('total_tokens')}")
-    except Exception as e:
-        print(f"{tier:9} {endpoint:45} ERROR {str(e)[:120]}")
-
-# COMMAND ----------
-
-# MAGIC %md ## Cost 6 · 8 · 9 - Spend, budget, and tagged usage (system tables)
-
-# COMMAND ----------
-
-print("Spend by model (30d):")
-for r in run_sql(load_query("spend_by_model")):
-    print(" ", r)
-
-print("\nBudget basis - spend by model & user (a non-admin can run this for their own rows):")
-for r in run_sql(load_query("budget_status")):
-    print(" ", r)
-
-print(f"\nUsage attributed to project '{PROJECT}' (request- vs endpoint-tagged):")
-for r in run_sql(load_query("usage_by_project", project=f"'{PROJECT}'")):
-    print(" ", r)
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Cost 7 - Rate limits (manual)
-# MAGIC Rate limits are the hard throughput control (HTTP 429). Set them in the AI Gateway UI on
-# MAGIC the endpoint, then read them back:
-
-# COMMAND ----------
-
-GOVERNED = "ai-governance-workshop-governed"  # your governed endpoint name
-try:
-    ep = w.serving_endpoints.get(GOVERNED)
-    print("ai_gateway config:", ep.ai_gateway)
-except Exception as e:
-    print(f"Endpoint '{GOVERNED}' not found yet - create it below, then set limits in the UI. ({str(e)[:120]})")
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Control 10 · 11 - Governed endpoint & who can call it
-# MAGIC The app creates the governed endpoint only if you run that step; do it in the UI or with a
-# MAGIC PUT to `/api/2.0/serving-endpoints/<name>/config`. Then read the ACL:
-
-# COMMAND ----------
-
-try:
-    ep = w.serving_endpoints.get(GOVERNED)
-    acl = w.api_client.do("GET", f"/api/2.0/permissions/serving-endpoints/{ep.id}")
-    for a in (acl or {}).get("access_control_list", []):
-        print(a.get("group_name") or a.get("user_name") or a.get("service_principal_name"),
-              "->", [p.get("permission_level") for p in a.get("all_permissions", [])])
-    print("\nWatch for: a broad group with CAN_QUERY (open to everyone); keep CAN_MANAGE to admins.")
-except Exception as e:
-    print("Create the governed endpoint first.", str(e)[:150])
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Control 12 · 13 - Guardrails & MCP policy (mostly manual)
-# MAGIC - **Guardrails:** configure PII/safety in the AI Gateway UI; the keyword blocklist is a UC
-# MAGIC   SQL function you attach. Test by sending a prompt that should be blocked - a block is the
-# MAGIC   pass condition.
-# MAGIC - **MCP policy:** a UC SQL function returning ALLOW/DENY. Note `to_variant_object(...)`
-# MAGIC   (not `to_variant`) and cast VARIANT paths: `event:context.tool.name::STRING`. Attach it
-# MAGIC   in the AI Gateway UI, then call the service over JSON-RPC to confirm DENY on a write tool.
-
-# COMMAND ----------
-
-# These are the same DDLs the app runs, loaded from queries/ so there's one source of truth.
-# Creating a function is the one write here; it changes no endpoint behavior until you ATTACH it
-# in the AI Gateway UI.
-if CATALOG and SCHEMA:
-    keyword_ddl = load_query(
-        "keyword_blocklist_policy",
-        function_fqn=f"{CATALOG}.{SCHEMA}.keyword_blocklist_policy",
-        keywords="'social security number', 'credit card number'",
-    )
-    mcp_ddl = load_query(
-        "mcp_service_policy",
-        function_fqn=f"{CATALOG}.{SCHEMA}.mcp_read_only_policy",
-        deny_tools="'create_issue', 'push_files'",
-        reason="'Blocked by workshop policy.'",
-    )
-    print("--- keyword blocklist guardrail ---\n", keyword_ddl)
-    print("--- MCP service policy ---\n", mcp_ddl)
-    # run_sql(keyword_ddl); run_sql(mcp_ddl)   # uncomment to create them
+if dbutils.widgets.get("restore_saved_results") == "yes":
+    from server.notebook_results import restore_results
+    restored = restore_results(dbutils.widgets.get("results_directory").strip(), activities,
+                               service=config.governed_service_fqn())
+    results.clear()
+    results.update(restored)
+    print(f"Restored {len(results)} activity records. Review evidence, then turn restore_saved_results to no.")
 else:
-    print("Set the catalog widget to generate the policy DDL.")
+    print("Restore skipped. Existing in-session results remain available.")
 
 # COMMAND ----------
 
-# MAGIC %md ## Control 14 - Audit & secret-leak scan
+# MAGIC %md
+# MAGIC ## 3. Readiness
+# MAGIC Run the instructions and checks below. Confirm the identity and warehouse before starting
+# MAGIC Control. Each activity has a separate confirmation line; uncomment it only after inspecting
+# MAGIC the evidence and replace the example notes. Use outcome="poc" for pending work or "na" for
+# MAGIC work outside your scope. POC means proof of concept.
 
 # COMMAND ----------
 
-import re
-SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})")
-rows = run_sql(load_query("audit_scan"))
-leaks = [r for r in rows if SECRET_RE.search(json.dumps(r, default=str))]
-print(f"{len(rows)} recent denied/failed call(s); {len(leaks)} with secret-shaped arguments.")
-for r in rows[:10]:
-    print(" ", r)
+instructions("choice_connect")
+
+# COMMAND ----------
+
+check("choice_connect")
+# confirm("choice_connect", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("control_model_service")
+
+# COMMAND ----------
+
+check("control_model_service")
+# confirm("control_model_service", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("control_endpoint_acl")
+
+# COMMAND ----------
+
+check("control_endpoint_acl")
+# confirm("control_endpoint_acl", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("control_guardrails")
+
+# COMMAND ----------
+
+check("control_guardrails")
+# confirm("control_guardrails", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("control_audit")
+
+# COMMAND ----------
+
+check("control_audit")
+# confirm("control_audit", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("choice_list_endpoints")
+
+# COMMAND ----------
+
+check("choice_list_endpoints")
+# confirm("choice_list_endpoints", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("choice_model_services")
+
+# COMMAND ----------
+
+check("choice_model_services")
+# confirm("choice_model_services", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("choice_default_access")
+
+# COMMAND ----------
+
+check("choice_default_access")
+# confirm("choice_default_access", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("cost_spend_by_model")
+
+# COMMAND ----------
+
+check("cost_spend_by_model")
+# confirm("cost_spend_by_model", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("cost_rate_limits")
+
+# COMMAND ----------
+
+check("cost_rate_limits")
+# confirm("cost_rate_limits", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("cost_budgets")
+
+# COMMAND ----------
+
+check("cost_budgets")
+# confirm("cost_budgets", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+instructions("cost_usage")
+
+# COMMAND ----------
+
+check("cost_usage")
+# confirm("cost_usage", outcome="done", notes="Replace with the evidence you reviewed.")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 4. Review and export results
+# MAGIC Run this cell to generate the same POC report format as the app. It includes all core
+# MAGIC activities and your explicit confirmations, with pending activities as follow-up work.
+# MAGIC A passing automated check alone never marks an activity Done.
+# MAGIC Set results_directory to a writable existing /Volumes/catalog/schema/volume/path if you
+# MAGIC want files. The export overwrites workshop_outcomes.json and ai-governance-poc-doc.md there.
+# MAGIC Leave it blank to inspect and copy the results from this notebook's output instead.
+
+# COMMAND ----------
+
+outcome_groups = []
+for group in content["pillars"]:
+    rows = []
+    for step in group["steps"]:
+        if step.get("stage") == "extension":
+            continue
+        saved = results.get(step["id"], {})
+        outcome = saved.get("outcome")
+        rows.append({"step_id": step["id"], "title": step["title"], "criterion": step["outcome"],
+                     "status": "done (marked)" if outcome == "done" else "n/a" if outcome == "na" else "not_started",
+                     "complete": outcome == "done", "na": outcome == "na", "poc": outcome == "poc",
+                     "outcome": outcome, "notes": saved.get("notes"), "checks": saved.get("checks", {})})
+    outcome_groups.append({"pillar_id": group["id"], "title": group["title"], "steps": rows})
+all_rows = [s for g in outcome_groups for s in g["steps"]]
+done = sum(s["complete"] for s in all_rows)
+applicable = sum(not s["na"] for s in all_rows)
+export = {"schema_version": 3, "generated_at": datetime.now(timezone.utc).isoformat(),
+          "execution_route": "notebook", "service": config.governed_service_fqn(), "execution_identity": workspace.current_user.me().user_name,
+          "pillars": outcome_groups, "accelerators": [],
+          "poc_items": [{"pillar_id": g["pillar_id"], **s} for g in outcome_groups for s in g["steps"] if s["poc"]],
+          "summary": {"done": done, "applicable": applicable, "na": len(all_rows) - applicable,
+                      "pct": round(100 * done / applicable) if applicable else 0}}
+report = render_markdown(build_poc_doc(export))
+show(Markdown(report))
+export_json = json.dumps(export, indent=2, default=str)
+export_dir = dbutils.widgets.get("results_directory").strip()
+if export_dir:
+    destination = Path(export_dir)
+    if not export_dir.startswith("/Volumes/") or not destination.is_dir():
+        raise ValueError("Choose an existing writable /Volumes/... directory, or leave results_directory blank.")
+    (destination / "workshop_outcomes.json").write_text(export_json)
+    (destination / "ai-governance-poc-doc.md").write_text(report)
+    print("Saved both result files in", destination)
+else:
+    print(export_json)
+    print("No files written. Save these results before restarting Python or leaving compute.")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 5. Pause, resume, or clean up
+# MAGIC Export results before ending the Python session. To resume, run setup and configuration,
+# MAGIC then the restore cell before Readiness with the same results_directory. Review each restored outcome
+# MAGIC before rerunning checks. Restoring does not make workspace calls or change resources.
+# MAGIC App and notebook results are separate; this notebook never edits app progress.
+
+# COMMAND ----------
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 6. Choose a follow-up task
+# MAGIC Open [accelerators/README.md](../accelerators/README.md) and choose one 15–30 minute
+# MAGIC quickstart. Its instructions name any extra permissions or assets it needs.
+# MAGIC Keep its evidence with these results. Optional deeper labs take separate time.
+# MAGIC
+# MAGIC Before cleanup, keep the exported report and any inference data your organization needs.
+# MAGIC Remove only policies, grants, and services you created for this workshop, after the owner
+# MAGIC confirms nothing else uses them. Do not remove a shared catalog, warehouse, schema, or
+# MAGIC storage volume. This notebook does not create an app, so it has no app deployment to destroy.
